@@ -1,0 +1,72 @@
+# zaif smoke tests
+
+Two layers, both run against the real `zaif` binary:
+
+- `run.py` - offline and deterministic. A scripted fake provider
+  (`fake_server.py`) answers OpenAI chat-completions and Anthropic Messages
+  requests, so the whole tool loop is exercised without a network or an API
+  key. This is what `make ai-smoke` runs.
+- `live.py` - optional, spends real tokens. Four graded tasks against a real
+  provider, used to measure model capability rather than harness behaviour.
+
+## Offline checks (`make ai-smoke`)
+
+| case | what it guards |
+| --- | --- |
+| basic | tool call executes, bash output returns to the model, transcript roles, `result.md` + meter line, system prompt names the working directory |
+| image | a provider rejecting an image is stripped, the turn is retried, the run still succeeds |
+| anthropic | `/v1/messages` wire shape: `x-api-key`, `anthropic-version`, top-level `system`, `tool_use` answered with `tool_result` |
+| tools | extra_tools from the config are advertised only when the command really exists on PATH |
+| tier | `auto` keeps the list only, `full` adds the edit nudge, `off` hides the list |
+| escalate | the same command failing twice adds one harness nudge; successes and unrelated failures stay quiet |
+| resize | an oversized image is shrunk when a system image tool exists, or reported as sent unchanged |
+| compact | a context threshold elides old tool output, and no threshold never does |
+| list | `zaif --list` shows each session's model and turn count |
+| title | the pane-title callback survives a missing socket instead of failing the run |
+| config | a new session inherits the shared config at the root of the AI directory and persists the merged copy |
+| lock | a second process on the same session exits 1 with "busy" instead of corrupting state |
+| resume | `max_turns` truncation exits 1 and the next run continues the same transcript |
+| elapsed | a resumed run reports its own duration, not the age of the session |
+
+Requirements: `python3`, and a built binary at `zig-out/bin/zaif`
+(`make ai-smoke` builds it). Scratch state goes to a temp directory and is
+removed on success; `--keep` keeps it, `run.py basic` runs one case.
+
+## A/B with repeats
+
+`ab.py` runs the live tasks N times per arm with fresh fixtures and reports
+pass rate, turns and tokens as mean and standard deviation, plus how often the
+optional command was actually used. Arms: `bash` (today), `zedit` (auto
+profile), `zedit-minimal` and `zedit-full` to compare priming directly, and
+`zedit-noesc` to compare with the failure nudge switched off.
+
+```sh
+DEEPSEEK_KEY=... python3 tools/ai-smoke/ab.py --repeats 5
+```
+
+The task set now has two halves: the original five quick tasks, and three
+harder ones (a keyword-only signature change across six files, three bugs in
+one module, and a 500 line file that needs a minimal diff). `--tasks` picks
+either subset; `--repeats` controls the sample.
+
+`router` is a third arm: run the cheap model first, and on failure continue the
+same session and workdir with `ROUTER_MODEL` (default `deepseek-v4-pro`),
+counting both attempts. `--config '{"max_turns": 6}'` and friends are merged
+into every session config, which is how cost caps get measured.
+## Live evaluation (`live.py`)
+
+```sh
+DEEPSEEK_KEY=... ZEG_AI_LIVE=1 AI_MODEL=deepseek-chat \
+AI_API_BASE=https://api.deepseek.com/v1 python3 tools/ai-smoke/live.py
+```
+
+Environment: `AI_MODEL`, `AI_API_BASE`, `AI_KEY_ENV` (name of the key
+variable), `AI_PROVIDER` (`openai-chat` by default, `anthropic` for the
+Messages API), `ZEG_BIN` to test another build.
+
+The four tasks are graded by `live.py` itself - a failing test suite, a CSV
+aggregation with a decoy row, a script with a typo, and a cross-file rename -
+so a model that claims success without doing the work is scored as a failure.
+It prints a per-task table, writes `report.md` in the scratch directory, and
+exits non-zero if any task fails. A full run costs a few cents on a small
+model.

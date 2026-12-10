@@ -1,0 +1,1207 @@
+#!/usr/bin/env python3
+"""Offline smoke tests for zaif: the real binary against a fake provider.
+
+No network and no API key: every request goes to tools/ai-smoke/fake_server.py,
+which replays a scripted conversation. Covers the behaviours that live-model
+testing kept regressing:
+
+  basic      tool round-trip, transcript, result.md, meter, workdir in prompt
+  image      a provider rejecting an image is stripped and the run continues
+  anthropic  Messages API wire shape (headers, tool_use/tool_result, system)
+  config     a new session inherits the shared config at the AI dir root
+  lock       a second process on the same session exits with "busy"
+  resume     max_turns exit code, then the next run continues the task
+  elapsed    a resumed run reports its own duration, not the session age
+  budget     --max-cost stops before the next request and a raised limit resumes
+  session-name  a name that would escape the AI directory is rejected
+  session-rm --list --json shape, then --rm busy, missing, traversal and removal
+  project    AGENTS.md reaches the prompt from a subdirectory, and how to skip it
+  interrupt  Ctrl+C kills the running command, keeps the transcript, exits 130
+  overflow   a "too long" rejection drops the oldest turns and retries once
+  changes    result.md lists the files a task added, modified and removed
+  stats      --stats and --stats --json agree with --list --json
+  bad-numbers  absurd tool indexes and negative usage counts are neutralised
+  session-perms  session files are owner-only; a lock that cannot be opened is not ignored
+  big-output  a megabyte-sized command output is trimmed without reading it whole
+
+Usage: python3 tools/ai-smoke/run.py [--keep] [case ...]
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+ZAIF = os.environ.get("ZAIF_BIN") or os.path.join(REPO, "zig-out", "bin", "zaif")
+FAKE = os.path.join(HERE, "fake_server.py")
+METER = re.compile(r"\[harness\] turn (\d+) \| context (\d+) tokens \| .* ([0-9.]+) min elapsed")
+
+failures = []
+servers = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print("  ok   %s" % name)
+    else:
+        print("  FAIL %s %s" % (name, detail))
+        failures.append(name)
+
+
+def start_server(root, name, responses, repeat_last=True):
+    scenario = os.path.join(root, "scenario-%s.json" % name)
+    log = os.path.join(root, "requests-%s.jsonl" % name)
+    if os.path.exists(log):
+        os.remove(log)
+    with open(scenario, "w") as f:
+        json.dump({"responses": responses, "repeat_last": repeat_last}, f)
+    proc = subprocess.Popen([sys.executable, FAKE, scenario, log],
+                            stdout=subprocess.PIPE, text=True)
+    line = proc.stdout.readline().strip()
+    port = int(line.split()[1])
+    servers.append(proc)
+    return proc, port, log
+
+
+def requests_of(log):
+    if not os.path.exists(log):
+        return []
+    with open(log) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def system_text(body):
+    if isinstance(body.get("system"), str):
+        return body["system"]
+    for m in body.get("messages", []):
+        if m.get("role") == "system":
+            return m.get("content") or ""
+    return ""
+
+
+class Env:
+    def __init__(self, root, name):
+        self.root = root
+        self.ai = os.path.join(root, "ai")
+        self.session = name
+        self.dir = os.path.join(self.ai, name)
+        self.path_prepend = None
+        os.makedirs(self.dir, exist_ok=True)
+
+    def shared_config(self, port, **extra):
+        cfg = {"model": "deepseek-chat", "api_base": "http://127.0.0.1:%d/v1" % port,
+               "api_key_env": "SMOKE_KEY"}
+        cfg.update(extra)
+        with open(os.path.join(self.ai, "config.json"), "w") as f:
+            json.dump(cfg, f)
+
+    def config(self, **cfg):
+        with open(os.path.join(self.dir, "config.json"), "w") as f:
+            json.dump(cfg, f)
+
+    def env(self):
+        e = dict(os.environ)
+        e["ZAIF_AI_DIR"] = self.ai
+        e["SMOKE_KEY"] = "smoke-key"
+        if self.path_prepend:
+            e["PATH"] = self.path_prepend + os.pathsep + e.get("PATH", "")
+        return e
+
+    def run(self, prompt, workdir, extra=(), timeout=90, background=False):
+        cmd = [ZAIF, "-p", prompt, "--session", self.session, "--workdir", workdir] + list(extra)
+        if background:
+            return subprocess.Popen(cmd, env=self.env(), cwd=workdir,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return subprocess.run(cmd, env=self.env(), cwd=workdir, capture_output=True,
+                              text=True, timeout=timeout)
+
+    def cli(self, *args, timeout=60):
+        return subprocess.run([ZAIF, *args], env=self.env(), capture_output=True,
+                              text=True, timeout=timeout)
+
+    def transcript(self):
+        with open(os.path.join(self.dir, "transcript.json")) as f:
+            doc = json.load(f)
+        return doc["items"] if isinstance(doc, dict) else doc
+
+    def meta(self):
+        with open(os.path.join(self.dir, "state", "meta.json")) as f:
+            return json.load(f)
+
+    def result(self):
+        with open(os.path.join(self.dir, "log", "result.md")) as f:
+            return f.read()
+
+
+def case_basic(root):
+    print("basic")
+    env = Env(root, "basic")
+    work = os.path.join(root, "work-basic")
+    os.makedirs(work, exist_ok=True)
+    marker = os.path.join(work, "marker.txt")
+    _, port, log = start_server(root, "basic", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "printf hello > marker.txt && echo tool-ran", "description": "write marker"}}]},
+        {"kind": "text", "text": "all done"},
+    ])
+    env.shared_config(port)
+    proc = env.run("Run the bash step, then report.", work)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    check("bash tool really ran", os.path.exists(marker) and open(marker).read() == "hello")
+    check("result.md carries the answer and meter",
+          "all done" in env.result() and METER.search(env.result()) is not None)
+    items = env.transcript()
+    roles = [i.get("role") for i in items
+             if "[harness] turn " not in json.dumps(i.get("content"))]
+    check("transcript keeps user/assistant/tool turns",
+          roles == ["user", "assistant", "tool", "assistant"], roles)
+    meters = [i for i in items if "[harness] turn " in json.dumps(i.get("content"))]
+    check("one meter line per turn", len(meters) == 2, len(meters))
+    reqs = requests_of(log)
+    check("two provider calls (tool turn then answer)", len(reqs) == 2, len(reqs))
+    system = reqs[0]["body"]["messages"][0]
+    check("system prompt names the working directory",
+          system["role"] == "system" and work in system["content"])
+    tool_reply = json.dumps(reqs[1]["body"])
+    check("tool output is fed back to the model", "tool-ran" in tool_reply)
+    check("usage is metered", env.meta()["input_tokens"] > 0 and env.meta()["cost_usd"] > 0,
+          env.meta().get("cost_usd"))
+    return env
+
+
+def case_image(root):
+    print("image")
+    env = Env(root, "image")
+    work = os.path.join(root, "work-image")
+    os.makedirs(work, exist_ok=True)
+    png = os.path.join(work, "px.png")
+    with open(png, "wb") as f:
+        f.write(bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                              "1f15c4890000000d4944415478da63f8cfc0f01f00050001ffabce36890000000049454e44ae426082"))
+    _, port, log = start_server(root, "image", [
+        {"kind": "status", "status": 400, "body": json.dumps(
+            {"error": {"message": "invalid image_url: unsupported content type"}})},
+        {"kind": "text", "text": "the image was rejected"},
+    ])
+    env.shared_config(port)
+    proc = env.run("Look at this image.", work, extra=["-i", png])
+    check("exit 0 after the rejection", proc.returncode == 0, proc.stderr[-300:])
+    text = json.dumps(env.transcript())
+    check("transcript records the removal", "removed" in text and "input_image" not in text)
+    reqs = requests_of(log)
+    check("a retry without the image followed", len(reqs) >= 2 and "image_url" not in json.dumps(reqs[-1]["body"]))
+
+
+def case_anthropic(root):
+    print("anthropic")
+    env = Env(root, "anthropic")
+    work = os.path.join(root, "work-anthropic")
+    os.makedirs(work, exist_ok=True)
+    marker = os.path.join(work, "anthropic.txt")
+    _, port, log = start_server(root, "anthropic", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "printf anthropic > anthropic.txt; echo ok", "description": "write file"}}]},
+        {"kind": "text", "text": "anthropic path ok"},
+    ])
+    env.shared_config(port, provider="anthropic", api_base="http://127.0.0.1:%d" % port)
+    proc = env.run("Run the bash step, then report.", work)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    check("bash tool ran on the anthropic path", os.path.exists(marker))
+    reqs = requests_of(log)
+    check("Messages API endpoint used", all(r["path"].endswith("/v1/messages") for r in reqs), reqs[0]["path"])
+    headers = {k.lower(): v for k, v in reqs[0]["headers"].items()}
+    check("anthropic headers", headers.get("x-api-key") == "smoke-key"
+          and headers.get("anthropic-version") == "2023-06-01", headers.get("anthropic-version"))
+    body = reqs[0]["body"]
+    check("system is a top-level field", isinstance(body.get("system"), str) and body["system"])
+    second = json.dumps(reqs[1]["body"])
+    check("tool_use is answered with tool_result", "tool_result" in second and "toolu_0" in second)
+
+
+def case_tools(root):
+    print("tools")
+    env = Env(root, "tools")
+    work = os.path.join(root, "work-tools")
+    bindir = os.path.join(root, "bin-tools")
+    os.makedirs(work, exist_ok=True)
+    os.makedirs(bindir, exist_ok=True)
+    probe = os.path.join(bindir, "zaif-smoke-probe")
+    with open(probe, "w") as f:
+        f.write("#!/bin/sh\necho probe\n")
+    os.chmod(probe, 0o755)
+    env.path_prepend = bindir
+    _, port, log = start_server(root, "tools", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", api_base="http://127.0.0.1:%d/v1" % port,
+               api_key_env="SMOKE_KEY", provider="openai-chat",
+               extra_tools=["zaif-smoke-probe=does the probe thing", "zaif-smoke-absent"])
+    proc = env.run("Say ok.", work)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    system = system_text(requests_of(log)[0]["body"])
+    check("configured tool is advertised", "zaif-smoke-probe" in system)
+    check("absent tool is not advertised", "zaif-smoke-absent" not in system, system[:200])
+    check("the tool list stays one sentence", "bash also has:" in system)
+    check("hint is shown next to the command", "zaif-smoke-probe (does the probe thing)" in system)
+
+
+def case_escalate(root):
+    print("escalate")
+    env = Env(root, "escalate")
+    work = os.path.join(root, "work-escalate")
+    bindir = os.path.join(root, "bin-escalate")
+    os.makedirs(work, exist_ok=True)
+    os.makedirs(bindir, exist_ok=True)
+    probe = os.path.join(bindir, "zedit")
+    with open(probe, "w") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(probe, 0o755)
+    env.path_prepend = bindir
+    _, port, log = start_server(root, "escalate", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "exit 3"}}]},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "exit 3"}}]},
+        {"kind": "text", "text": "gave up"},
+    ])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY",
+               extra_tools=["zedit=exact replace"])
+    proc = env.run("Try the command.", work)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    body = json.dumps(requests_of(log)[-1]["body"])
+    check("the same command failing twice triggers the nudge", "that command failed twice" in body)
+    check("the nudge names the installed tool", "zedit" in body)
+
+    env2 = Env(root, "escalate-ok")
+    _, port2, log2 = start_server(root, "escalate-ok", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "true"}}]},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "true"}}]},
+        {"kind": "text", "text": "done"},
+    ])
+    env2.shared_config(port2)
+    env2.config(model="deepseek-chat", provider="openai-chat",
+                api_base="http://127.0.0.1:%d/v1" % port2, api_key_env="SMOKE_KEY",
+                extra_tools=["zedit=exact replace"])
+    env2.path_prepend = bindir
+    proc2 = env2.run("Run the command.", work)
+    body2 = json.dumps(requests_of(log2)[-1]["body"])
+    check("successful commands stay quiet", proc2.returncode == 0 and "that command failed twice" not in body2)
+
+    env3 = Env(root, "escalate-mixed")
+    _, port3, log3 = start_server(root, "escalate-mixed", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "exit 3"}}]},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "exit 4"}}]},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "exit 5"}}]},
+        {"kind": "text", "text": "gave up"},
+    ])
+    env3.shared_config(port3)
+    env3.config(model="deepseek-chat", provider="openai-chat",
+                api_base="http://127.0.0.1:%d/v1" % port3, api_key_env="SMOKE_KEY",
+                extra_tools=["zedit=exact replace"])
+    env3.path_prepend = bindir
+    proc3 = env3.run("Try the commands.", work)
+    body3 = json.dumps(requests_of(log3)[-1]["body"])
+    check("three different failures stay quiet", proc3.returncode == 0 and "that command failed twice" not in body3)
+
+def case_compact(root):
+    print("compact")
+    env = Env(root, "compact")
+    work = os.path.join(root, "work-compact")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "compact", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "seq 1 4000"}}]},
+        {"kind": "text", "text": "done"},
+    ])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY",
+               compact_over_tokens=100, compact_after_turns=0)
+    proc = env.run("Print a lot, then report.", work)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    body = json.dumps(requests_of(log)[-1]["body"])
+    check("pressure triggers elision", "elided to save context" in body)
+
+    env2 = Env(root, "compact-off")
+    _, port2, log2 = start_server(root, "compact-off", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "seq 1 4000"}}]},
+        {"kind": "text", "text": "done"},
+    ])
+    env2.shared_config(port2)
+    env2.config(model="deepseek-chat", provider="openai-chat",
+                api_base="http://127.0.0.1:%d/v1" % port2, api_key_env="SMOKE_KEY")
+    proc2 = env2.run("Print a lot, then report.", work)
+    body2 = json.dumps(requests_of(log2)[-1]["body"])
+    check("no threshold means no elision", proc2.returncode == 0 and "elided to save context" not in body2)
+
+def make_png(path, w, h):
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    row = b"\x00" + b"\xff\xff\xff" * w
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(row * h))
+           + chunk(b"IEND", b""))
+    with open(path, "wb") as f:
+        f.write(png)
+
+
+def case_resize(root):
+    print("resize")
+    env = Env(root, "resize")
+    work = os.path.join(root, "work-resize")
+    os.makedirs(work, exist_ok=True)
+    big = os.path.join(work, "big.png")
+    make_png(big, 1200, 1200)
+    _, port, _ = start_server(root, "resize", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY",
+               image_max_pixels=100_000)
+    proc = env.run("Describe the image.", work, extra=["-i", big])
+    text = json.dumps(env.transcript())
+    resized = "resized from 1200x1200" in text
+    no_tool = "no image tool is installed" in text
+    check("oversized image is shrunk or reported", proc.returncode == 0 and (resized or no_tool), text[:200])
+
+def case_repl(root):
+    print("repl")
+    env = Env(root, "repl")
+    work = os.path.join(root, "work-repl")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "repl", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY")
+    with open(os.path.join(env.dir, "transcript.json"), "w") as f:
+        json.dump({"items": [{"role": "user", "content": "hi"},
+                              {"role": "assistant", "content": "ok"}]}, f)
+    os.makedirs(os.path.join(env.dir, "state"), exist_ok=True)
+    with open(os.path.join(env.dir, "state", "meta.json"), "w") as f:
+        json.dump({"version": "0.1", "turn": 1, "saved_len": 2}, f)
+    proc = subprocess.run([ZAIF, "--session", "repl"], cwd=work, env=env.env(),
+                          input="/tools\n/compact 4000\n/compact\n/quit\n",
+                          capture_output=True, text=True, timeout=60)
+    out = proc.stdout
+    check("repl /tools reports profile and tools", "profile:" in out and "tools:" in out, out[:200])
+    check("repl /compact persists a threshold", "compaction threshold: 4000" in out, out[-200:])
+
+def case_zedit(root):
+    print("zedit")
+    proc = subprocess.run([sys.executable, os.path.join(REPO, "tools", "ai-tools", "test_zedit.py")],
+                          capture_output=True, text=True)
+    check("zedit unit tests pass", proc.returncode == 0, (proc.stderr or proc.stdout)[-300:])
+
+
+def case_tier(root):
+    print("tier")
+    env = Env(root, "tier")
+    work = os.path.join(root, "work-tier")
+    bindir = os.path.join(root, "bin-tier")
+    os.makedirs(work, exist_ok=True)
+    os.makedirs(bindir, exist_ok=True)
+    probe = os.path.join(bindir, "zedit")
+    with open(probe, "w") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(probe, 0o755)
+    env.path_prepend = bindir
+    _, port, log = start_server(root, "tier", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+    variants = [
+        ("deepseek-flash", "auto", True, "cheap model gets the nudge"),
+        ("claude-opus-4", "auto", False, "strong model gets the list only"),
+        ("deepseek-chat", "full", True, "profile full adds the nudge"),
+        ("deepseek-chat", "off", None, "profile off hides the list"),
+    ]
+    for i, (model, profile, nudge, label) in enumerate(variants):
+        env.session = "tier%d" % i
+        env.dir = os.path.join(env.ai, env.session)
+        os.makedirs(env.dir, exist_ok=True)
+        env.config(model=model, provider="openai-chat",
+                   api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY",
+                   tool_profile=profile, extra_tools=["zedit=exact replace"])
+        proc = env.run("Say ok.", work)
+        system = system_text(requests_of(log)[-1]["body"])
+        if proc.returncode != 0:
+            check(label, False, proc.stderr[-200:])
+            continue
+        if nudge is None:
+            check(label, "bash also has" not in system, system[:160])
+        elif nudge:
+            check(label, "bash also has" in system and "exact-replace command" in system, system[:200])
+            check("cheap tier also gets the stop-and-report rule", "After a check passes" in system)
+        else:
+            check(label, "bash also has" in system and "exact-replace command" not in system, system[:200])
+
+def case_config(root):
+    print("config")
+    env = Env(root, "config")
+    work = os.path.join(root, "work-config")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "config", [{"kind": "text", "text": "inherited"}])
+    env.shared_config(port)
+    check("session starts without its own config", not os.path.exists(os.path.join(env.dir, "config.json")))
+    proc = env.run("Say inherited.", work)
+    check("exit 0 with only the shared config", proc.returncode == 0, proc.stderr[-300:])
+    with open(os.path.join(env.dir, "config.json")) as f:
+        saved = json.load(f)
+    check("session config was seeded from the shared one",
+          saved.get("api_base") == "http://127.0.0.1:%d/v1" % port and saved.get("api_key_env") == "SMOKE_KEY",
+          saved)
+
+
+def case_list(root):
+    print("list")
+    env = Env(root, "list")
+    work = os.path.join(root, "work-list")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "list", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY")
+    proc = env.run("Say ok.", work)
+    out = env.cli("--list")
+    text = out.stdout
+    check("session listed with model and turns",
+          proc.returncode == 0 and "list\tdeepseek-chat\tturn 1" in text, text[:200])
+
+def case_lock(root):
+    print("lock")
+    env = Env(root, "lock")
+    work = os.path.join(root, "work-lock")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "lock", [{"kind": "text", "text": "slow", "delay": 4}])
+    env.shared_config(port)
+    first = env.run("Wait a moment.", work, background=True)
+    time.sleep(1.5)
+    second = env.run("Second run.", work)
+    check("second process refuses to share the session",
+          second.returncode == 1 and "busy" in second.stderr, second.stderr[-200:])
+    out, err = first.communicate(timeout=60)
+    check("first process completes", first.returncode == 0, (err or "")[-200:])
+
+
+def case_resume(root):
+    print("resume")
+    env = Env(root, "resume")
+    work = os.path.join(root, "work-resume")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "resume", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "echo step-one", "description": "step one"}}]},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "echo step-two", "description": "step two"}}]},
+        {"kind": "text", "text": "finished after resume"},
+    ])
+    env.shared_config(port, max_turns=2)
+    first = env.run("Work in two steps.", work)
+    check("truncated run exits 1", first.returncode == 1, first.returncode)
+    check("truncation is explained", "max_turns" in first.stderr, first.stderr[-200:])
+    check("truncated run still writes a result", "no final answer" in env.result() and "max_turns" in env.result(),
+          env.result()[:120])
+    env.config(model="deepseek-chat", api_base="http://127.0.0.1:%d/v1" % port,
+               api_key_env="SMOKE_KEY", max_turns=10)
+    second = env.run("Continue and finish.", work)
+    check("resume exits 0", second.returncode == 0, second.stderr[-300:])
+    check("resume kept the earlier turns", "finished after resume" in env.result())
+
+
+def case_elapsed(root, env):
+    print("elapsed")
+    work = os.path.join(root, "work-basic")
+    meta_path = os.path.join(env.dir, "state", "meta.json")
+    with open(meta_path) as f:
+        meta = json.load(f)
+    meta["t0"] = int(time.time() * 1000) - 3600 * 1000
+    with open(meta_path, "w") as f:
+        json.dump(meta, f)
+    proc = env.run("Say ok.", work)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    match = METER.search(env.result())
+    check("meter line present", match is not None)
+    if match:
+        elapsed = float(match.group(3))
+        check("elapsed measures this run, not the session age", elapsed < 1.0, elapsed)
+
+
+def case_budget(root):
+    print("budget")
+    env = Env(root, "budget")
+    work = os.path.join(root, "work-budget")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "budget", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "echo one >> steps.txt", "description": "first step"}}],
+         "usage": {"prompt_tokens": 100000}},
+        {"kind": "text", "text": "finished after the raise"},
+    ])
+    env.shared_config(port)
+    proc = env.run("Burn the budget.", work, extra=["--max-cost", "0.01"])
+    check("exit 1 when the budget stops the run", proc.returncode == 1, proc.returncode)
+    check("stderr names the budget", "cost budget reached" in proc.stderr, proc.stderr[-300:])
+    check("the next request was never sent", len(requests_of(log)) == 1, len(requests_of(log)))
+    check("result.md explains the stop", "cost budget reached" in env.result(), env.result()[-300:])
+    check("the stop is recorded as spent", env.meta()["cost_usd"] > 0.01, env.meta()["cost_usd"])
+
+    proc2 = env.run("Burn the budget.", work, extra=["--max-cost", "5"])
+    check("a raised limit resumes the session", proc2.returncode == 0, proc2.stderr[-300:])
+    check("the resumed run finished the task", "finished after the raise" in env.result())
+    check("the resumed run sent the answer request", len(requests_of(log)) == 2, len(requests_of(log)))
+
+    # Like --model, the flag seeds a new session's config; a resumed run keeps
+    # the stored value, so the second --max-cost 5 above was not written back.
+    cfg = json.load(open(os.path.join(env.dir, "config.json")))
+    check("a new session records the budget it started with",
+          abs(cfg.get("max_cost_usd", 0) - 0.01) < 1e-9, cfg.get("max_cost_usd"))
+
+
+def case_session_name(root):
+    print("session-name")
+    env = Env(root, "names")
+    work = os.path.join(root, "work-names")
+    os.makedirs(work, exist_ok=True)
+
+    proc = env.cli("-p", "hi", "--session", "../escape")
+    check("a parent reference is rejected", proc.returncode == 2, proc.returncode)
+    check("the message explains the rule", "invalid session name" in proc.stderr, proc.stderr[-300:])
+    check("nothing was written outside the AI directory",
+          not os.path.exists(os.path.join(root, "escape")))
+    check("the current session's sibling was not created", not os.path.exists(os.path.join(env.ai, "..", "escape")))
+
+    hidden = env.cli("-p", "hi", "--session", ".hidden")
+    check("a leading dot is rejected", hidden.returncode == 2, hidden.returncode)
+
+    slash = env.cli("-p", "hi", "--session", "a/b")
+    check("a separator is rejected", slash.returncode == 2, slash.returncode)
+
+    os.makedirs(os.path.join(env.ai, "stray dir"), exist_ok=True)
+    listed = env.cli("--list")
+    check("--list survives a stray directory", listed.returncode == 0, listed.stderr[-300:])
+
+
+def case_session_rm(root):
+    print("session-rm")
+    env = Env(root, "rm")
+    work = os.path.join(root, "work-rm")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "rm", [{"kind": "text", "text": "first reply", "delay": 4}])
+    env.shared_config(port)
+
+    # The cases share one AI directory, so pick this session out of the listing.
+    def row():
+        for r in json.loads(env.cli("--list", "--json").stdout):
+            if r["name"] == "rm":
+                return r
+        return None
+
+    fresh = row()
+    check("--list --json finds the new session",
+          fresh is not None and fresh["model"] == "" and fresh["turns"] == 0, fresh)
+
+    run = env.run("Say something.", work, background=True)
+    time.sleep(1.5)
+    busy = env.cli("--rm", "rm")
+    check("--rm refuses a session a running agent holds",
+          busy.returncode == 1 and "busy" in busy.stderr, busy.stderr[-200:])
+    out, err = run.communicate(timeout=60)
+    check("the run finishes while --rm refuses", run.returncode == 0, (err or "")[-200:])
+
+    used = row()
+    check("the row carries the run's model, turns and cost",
+          used is not None and used["model"] == "deepseek-chat" and used["turns"] >= 1
+          and isinstance(used["cost_usd"], float) and used["cost_known"] is True, used)
+
+    both = env.cli("-p", "hi", "--rm", "rm")
+    check("--rm cannot be combined with -p",
+          both.returncode == 2 and "not both" in both.stderr, both.stderr[-200:])
+    bad = env.cli("--rm", "../escape")
+    check("--rm rejects a name that escapes the AI directory",
+          bad.returncode == 2 and "invalid session name" in bad.stderr, bad.stderr[-200:])
+    missing = env.cli("--rm", "never-existed")
+    check("--rm reports a session it cannot find",
+          missing.returncode == 1 and "no session named" in missing.stderr, missing.stderr[-200:])
+
+    removed = env.cli("--rm", "rm")
+    check("--rm removes the session directory",
+          removed.returncode == 0 and not os.path.exists(env.dir), removed.stderr[-200:])
+    check("the removed session leaves the listing", row() is None, None)
+
+
+def case_project(root):
+    print("project")
+    env = Env(root, "project")
+    repo = os.path.join(root, "work-project")
+    sub = os.path.join(repo, "src", "deep")
+    os.makedirs(sub, exist_ok=True)
+    os.makedirs(os.path.join(repo, ".git"), exist_ok=True)
+    with open(os.path.join(repo, "AGENTS.md"), "w") as f:
+        f.write("PROJECT-MARKER: run the formatter before committing.\n")
+
+    def body_of(log):
+        reqs = requests_of(log)
+        return json.dumps(reqs[-1]["body"]) if reqs else ""
+
+    _, port, log = start_server(root, "project", [{"kind": "text", "text": "read the rules"}])
+    env.shared_config(port)
+    proc = env.run("Say what the rules are.", sub)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    check("the file is found from a subdirectory", "PROJECT-MARKER" in body_of(log))
+    check("stderr names the file it used",
+          "[harness] project instructions:" in proc.stderr and "AGENTS.md" in proc.stderr, proc.stderr[-300:])
+
+    flagged = env.run("Say what the rules are.", sub, extra=["--no-project"])
+    check("--no-project leaves the file out",
+          flagged.returncode == 0 and "PROJECT-MARKER" not in body_of(log), flagged.stderr[-300:])
+
+    off = Env(root, "project-off")
+    off.shared_config(port, project_file="")
+    proc_off = off.run("Say what the rules are.", sub)
+    check("an empty project_file disables the lookup",
+          proc_off.returncode == 0 and "PROJECT-MARKER" not in body_of(log), proc_off.stderr[-300:])
+
+    clip = Env(root, "project-clip")
+    clip.shared_config(port, project_max_chars=120)
+    with open(os.path.join(repo, "AGENTS.md"), "w") as f:
+        f.write("PROJECT-MARKER\n" + ("x" * 400 + "\n") * 3 + "TAIL-MARKER\n")
+    proc_clip = clip.run("Say what the rules are.", sub)
+    body = body_of(log)
+    check("a long file is clipped", "TAIL-MARKER" not in body, body[-200:])
+    check("the clip is explained in the prompt", "[harness] the file is" in body, body[-300:])
+    check("stderr says it was truncated", "truncated" in proc_clip.stderr, proc_clip.stderr[-300:])
+
+    # The walk stops at the checkout root: a file in a parent of the repository
+    # belongs to some other project and must stay out of this prompt.
+    outer = os.path.join(root, "bnd")
+    inner = os.path.join(outer, "inner")
+    deep = os.path.join(inner, "src")
+    os.makedirs(deep, exist_ok=True)
+    os.makedirs(os.path.join(inner, ".git"), exist_ok=True)
+    with open(os.path.join(outer, "AGENTS.md"), "w") as f:
+        f.write("OUTER-MARKER: rules from somewhere else.\n")
+    bnd = Env(root, "project-boundary")
+    bnd.shared_config(port)
+    proc_bnd = bnd.run("Say what the rules are.", deep)
+    check("a file above the checkout root is ignored",
+          proc_bnd.returncode == 0 and "OUTER-MARKER" not in body_of(log), proc_bnd.stderr[-300:])
+    check("no note is printed when nothing is found",
+          "project instructions" not in proc_bnd.stderr, proc_bnd.stderr[-300:])
+
+
+def case_interrupt(root):
+    print("interrupt")
+    env = Env(root, "interrupt")
+    work = os.path.join(root, "work-interrupt")
+    os.makedirs(work, exist_ok=True)
+    started = os.path.join(work, "started.marker")
+    _, port, log = start_server(root, "interrupt", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "touch started.marker && sleep 47.3", "description": "wait a while"}}]},
+        {"kind": "text", "text": "the run continued after the interrupt"},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "touch repl.marker && sleep 47.3", "description": "wait a while"}}]},
+        {"kind": "text", "text": "repl done"},
+    ])
+    env.shared_config(port)
+
+    proc = env.run("Start the long step, then report.", work, background=True)
+    deadline = time.time() + 20
+    while time.time() < deadline and not os.path.exists(started):
+        time.sleep(0.05)
+    check("the command started", os.path.exists(started))
+    time.sleep(0.2)
+    proc.send_signal(signal.SIGINT)
+    try:
+        _, err = proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        check("the run stops on Ctrl+C", False, "still running 30s after SIGINT")
+        return env
+    check("exit code is 130", proc.returncode == 130, (proc.returncode, err[-400:]))
+    check("stderr says it was interrupted", "interrupted" in err, err[-400:])
+    check("result.md records the interrupt", "interrupted" in env.result(), env.result()[-300:])
+    items = env.transcript()
+    tools_seen = [i for i in items if i.get("role") == "tool"]
+    check("the transcript ends with the interrupted tool result",
+          bool(tools_seen) and "interrupted with Ctrl+C" in json.dumps(tools_seen[-1]),
+          json.dumps(items[-1])[-300:] if items else "empty")
+    check("only the tool turn reached the provider", len(requests_of(log)) == 1, len(requests_of(log)))
+    gone = subprocess.run(["pgrep", "-f", r"sleep 47\.3"], capture_output=True, text=True)
+    check("the command's process group is gone", gone.returncode != 0, gone.stdout.strip())
+
+    again = env.run("Start the long step, then report.", work)
+    check("the same task continues", again.returncode == 0
+          and "the run continued after the interrupt" in env.result(), again.stderr[-300:])
+    check("the resume makes the next request", len(requests_of(log)) == 2, len(requests_of(log)))
+
+    # In the REPL the same press stops the task and returns to the prompt.
+    repl_marker = os.path.join(work, "repl.marker")
+    talk = subprocess.Popen([ZAIF, "--session", env.session], cwd=work, env=env.env(),
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    talk.stdin.write("Run the long step here.\n")
+    talk.stdin.flush()
+    deadline = time.time() + 20
+    while time.time() < deadline and not os.path.exists(repl_marker):
+        time.sleep(0.05)
+    check("the repl task started", os.path.exists(repl_marker))
+    time.sleep(0.2)
+    talk.send_signal(signal.SIGINT)
+    time.sleep(1.0)
+    talk.stdin.write("/quit\n")
+    talk.stdin.flush()
+    try:
+        rout, rerr = talk.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        talk.kill()
+        rout, rerr = talk.communicate()
+    check("the repl returns to its prompt", "[interrupted] back to the prompt" in rout + rerr,
+          (rout + rerr)[-400:])
+    check("the repl exits cleanly afterwards", talk.returncode == 0, talk.returncode)
+    return env
+
+
+def case_overflow(root):
+    print("overflow")
+    env = Env(root, "overflow")
+    work = os.path.join(root, "work-overflow")
+    os.makedirs(work, exist_ok=True)
+    items = []
+    for i in range(6):
+        items.append({"role": "user", "content": "task %d: %s" % (i, "x" * 200)})
+        items.append({"role": "assistant", "content": "answer %d: %s" % (i, "y" * 400)})
+    with open(os.path.join(env.dir, "transcript.json"), "w") as f:
+        json.dump({"items": items}, f)
+
+    _, port, log = start_server(root, "overflow", [
+        {"kind": "status", "status": 400,
+         "body": "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens\"}}"},
+        {"kind": "text", "text": "the short version fits"},
+    ])
+    env.shared_config(port)
+    proc = env.run("Carry on with the next step.", work)
+    check("exit 0 after the retry", proc.returncode == 0, proc.stderr[-400:])
+    check("the refusal is explained", "refused the request as too long" in proc.stderr, proc.stderr[-400:])
+    check("the answer arrives", "the short version fits" in env.result(), env.result()[-300:])
+    reqs = requests_of(log)
+    check("the request was retried once", len(reqs) == 2, len(reqs))
+    if len(reqs) == 2:
+        before = len(json.dumps(reqs[0]["body"]))
+        after = len(json.dumps(reqs[1]["body"]))
+        check("the retry is a smaller payload", after < before, (before, after))
+        kept = reqs[1]["body"]["messages"]
+        check("the newest task is still there", "Carry on with the next step." in json.dumps(kept))
+        check("a note explains the dropped past", "context window" in json.dumps(kept))
+        check("the oldest turns are gone", "task 0" not in json.dumps(kept))
+    backups = [n for n in os.listdir(os.path.join(env.dir, "state")) if n.startswith("trim-")]
+    check("the pre-trim transcript was kept", len(backups) == 1, backups)
+    if backups:
+        with open(os.path.join(env.dir, "state", backups[0])) as f:
+            saved = json.load(f)
+        check("the copy holds the turns that were dropped",
+              len(saved["items"]) >= 12 and "task 0" in json.dumps(saved),
+              len(saved["items"]))
+    return env
+
+
+def case_context(root):
+    print("context")
+    env = Env(root, "context")
+    work = os.path.join(root, "work-context")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "context", [{"kind": "text", "text": "noted"}])
+    env.shared_config(port)
+    first = env.run("look around", work)
+    check("the seeded run works", first.returncode == 0, first.stderr[-300:])
+
+    repl = subprocess.run(
+        [ZAIF, "--session", "context", "--workdir", work],
+        input="/tokens\n/tokens 2000\n/tokens\n/quit\n",
+        env=env.env(), cwd=work, capture_output=True, text=True, timeout=60)
+    out = repl.stdout
+    check("the estimate is shown", "context: about" in out, out[-400:])
+    check("the window is guessed from the model", "of 128.0k" in out, out[-400:])
+    check("the provider's own count is shown", "last request:" in out, out[-400:])
+    check("a new window is stored", "context window updated, persisted" in out, out[-400:])
+    check("the stored window is used", "of 2.0k" in out, out[-400:])
+    with open(os.path.join(env.dir, "config.json")) as f:
+        check("the window reached the config", json.load(f).get("context_window") == 2000)
+
+    warn = Env(root, "context-warn")
+    warn.shared_config(port, context_window=200)
+    run = warn.run("hello", work)
+    check("a squeezed window warns", "context tokens are in use" in run.stderr, run.stderr[-400:])
+    check("the warning does not stop the run", run.returncode == 0, run.stderr[-300:])
+
+    plain = Env(root, "context-plain")
+    plain.config(model="some-local-model", context_window=0,
+                 api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY")
+    seeded = plain.run("hi", work)
+    check("an unknown model still runs", seeded.returncode == 0, seeded.stderr[-300:])
+    unknown = subprocess.run(
+        [ZAIF, "--session", "context-plain", "--workdir", work],
+        input="/tokens\n/quit\n", env=plain.env(), cwd=work,
+        capture_output=True, text=True, timeout=60)
+    check("an unknown window is admitted", "window unknown" in unknown.stdout, unknown.stdout[-300:])
+    return env
+
+
+def case_repeat(root):
+    print("repeat")
+    env = Env(root, "repeat")
+    work = os.path.join(root, "work-repeat")
+    os.makedirs(work, exist_ok=True)
+    tool = {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "echo same"}}]}
+    _, port, log = start_server(root, "repeat", [tool, tool, tool, tool, tool,
+                                                 {"kind": "text", "text": "the file finally changed"}])
+    env.shared_config(port)
+    run = env.run("find out whether the file changed", work)
+    check("a loop is stopped", run.returncode == 1, (run.returncode, run.stderr[-300:]))
+    check("the reason names the loop", "same output 5 times in a row" in run.stderr, run.stderr[-400:])
+    check("it stops at the guard, not at max_turns", len(requests_of(log)) == 5, len(requests_of(log)))
+    check("result.md explains it", "same output" in env.result(), env.result()[-300:])
+    with open(os.path.join(env.dir, "transcript.json")) as f:
+        items = json.load(f)["items"]
+    last_tool = [i for i in items if i.get("role") == "tool"][-1]["content"]
+    check("the repeating result says nothing changed", "nothing has changed" in last_tool, last_tool[-300:])
+    check("the note counts the repeats", "5 in a row" in last_tool, last_tool[-200:])
+
+    resumed = env.run("the file changed, carry on", work, extra=["--max-cost", "5"])
+    check("raising the guard resumes the task", resumed.returncode == 0, resumed.stderr[-400:])
+    check("the resume reaches the answer", "the file finally changed" in env.result(), env.result()[-200:])
+
+    off = Env(root, "repeat-off")
+    tool2 = {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "echo same"}}]}
+    _, port2, log2 = start_server(root, "repeat-off", [tool2, tool2, tool2])
+    off.shared_config(port2, repeat_guard=0, max_turns=3)
+    loose = off.run("loop forever", work)
+    check("repeat_guard 0 leaves the loop alone", loose.returncode == 1 and "max_turns" in loose.stderr,
+          loose.stderr[-300:])
+    with open(os.path.join(off.dir, "transcript.json")) as f:
+        plain = json.dumps(json.load(f)["items"])
+    check("no note is added when the guard is off", "nothing has changed" not in plain)
+    return env
+
+
+def case_changes(root):
+    print("changes")
+    env = Env(root, "changes")
+    work = os.path.join(root, "work-changes")
+    os.makedirs(work, exist_ok=True)
+    with open(os.path.join(work, "existing.txt"), "w") as f:
+        f.write("before")
+    with open(os.path.join(work, "gone.txt"), "w") as f:
+        f.write("delete me")
+    cmd = ("printf 'x' > new.txt && printf 'yyy' >> existing.txt && rm -f gone.txt"
+           " && mkdir -p sub && printf hi > sub/deep.txt && echo edited")
+    _, port, log = start_server(root, "changes", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": cmd, "description": "edit the tree"}}]},
+        {"kind": "text", "text": "the tree is updated"},
+    ])
+    env.shared_config(port)
+    proc = env.run("Make the edits, then report.", work)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    result = env.result()
+    check("result.md has a files section", "## Files changed" in result, result[-400:])
+    check("the section counts each kind", "2 added, 1 modified, 1 removed" in result, result[-400:])
+    check("an added file is named", "- added `new.txt`" in result, result[-400:])
+    check("a nested path keeps its directory", "- added `sub/deep.txt`" in result, result[-400:])
+    check("a modified file is named", "- modified `existing.txt`" in result, result[-400:])
+    check("a removed file is named", "- removed `gone.txt`" in result, result[-400:])
+    check("stderr summarises it",
+          "4 files changed (2 added, 1 modified, 1 removed)" in proc.stderr, proc.stderr[-400:])
+
+    quiet = Env(root, "changes-quiet")
+    _, port2, _ = start_server(root, "changes-quiet", [{"kind": "text", "text": "nothing to do"}])
+    quiet.shared_config(port2)
+    clean = os.path.join(root, "work-changes-quiet")
+    os.makedirs(clean, exist_ok=True)
+    proc_quiet = quiet.run("Just answer, do not touch anything.", clean)
+    check("a run that changed nothing says so",
+          "no files changed" in proc_quiet.stderr, proc_quiet.stderr[-300:])
+    check("no empty section is written", "## Files changed" not in quiet.result(), quiet.result()[-300:])
+
+    off = Env(root, "changes-off")
+    _, port3, _ = start_server(root, "changes-off", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "printf 'x' > off.txt && echo done"}}]},
+        {"kind": "text", "text": "done"},
+    ])
+    off.shared_config(port3, report_changes=False)
+    work_off = os.path.join(root, "work-changes-off")
+    os.makedirs(work_off, exist_ok=True)
+    proc_off = off.run("Write a file.", work_off)
+    check("report_changes off skips the walk",
+          os.path.exists(os.path.join(work_off, "off.txt"))
+          and "## Files changed" not in off.result()
+          and "files changed" not in proc_off.stderr, proc_off.stderr[-300:])
+    return env
+
+
+def case_stats(root):
+    print("stats")
+    env = Env(root, "stats")
+    work = os.path.join(root, "work-stats")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "stats", [
+        {"kind": "text", "text": "nothing to do",
+         "usage": {"prompt_tokens": 1200, "completion_tokens": 40,
+                   "prompt_tokens_details": {"cached_tokens": 800}}},
+    ])
+    env.shared_config(port)
+    run = env.run("Say hello.", work)
+    check("exit 0", run.returncode == 0, run.stderr[-300:])
+
+    text = env.cli("--stats")
+    check("--stats exits 0", text.returncode == 0, text.stderr[-300:])
+    check("the total line names sessions and cost",
+          "sessions: " in text.stdout and "cost: $" in text.stdout, text.stdout)
+    check("the token line names what was read", " in (" in text.stdout, text.stdout)
+    rows = [l for l in text.stdout.splitlines() if l.startswith("deepseek-chat")]
+    check("the model has a row", len(rows) == 1, text.stdout)
+    parts = rows[0].split() if rows else []
+    check("the row counts sessions and turns",
+          len(parts) >= 3 and int(parts[1]) >= 1 and int(parts[2]) >= 1, rows)
+
+    doc = json.loads(env.cli("--stats", "--json").stdout)
+    listed = json.loads(env.cli("--list", "--json").stdout)
+    check("json: sessions match the listing", doc["sessions"] == len(listed),
+          (doc["sessions"], len(listed)))
+    check("json: turns match the listing",
+          doc["turns"] == sum(r["turns"] for r in listed), (doc["turns"], listed))
+    check("json: cost matches the priced part of the listing",
+          abs(doc["cost_usd"] - sum(r["cost_usd"] for r in listed if r["cost_known"])) < 1e-9,
+          doc["cost_usd"])
+    check("json: the seeded usage is in the totals", doc["input_tokens"] >= 1200,
+          doc["input_tokens"])
+    mine = [m for m in doc["models"] if m["model"] == "deepseek-chat"]
+    check("json: the model row is there", len(mine) == 1, doc["models"])
+    check("json: the model row carries tokens and cost",
+          bool(mine) and mine[0]["input_tokens"] >= 1200 and isinstance(mine[0]["cost_usd"], float), mine)
+
+    empty = os.path.join(root, "empty-ai")
+    os.makedirs(empty, exist_ok=True)
+    e = env.env()
+    e["ZAIF_AI_DIR"] = empty
+    blank = subprocess.run([ZAIF, "--stats"], env=e, capture_output=True,
+                           text=True, timeout=60)
+    check("an empty directory says there is nothing yet",
+          "no sessions yet" in blank.stdout, blank.stdout)
+    jblank = json.loads(subprocess.run([ZAIF, "--stats", "--json"], env=e,
+                                       capture_output=True, text=True, timeout=60).stdout)
+    check("the empty json has no models",
+          jblank["sessions"] == 0 and jblank["models"] == [], jblank)
+    return env
+
+def case_bad_numbers(root):
+    print("bad-numbers")
+    env = Env(root, "bad-numbers")
+    work = os.path.join(root, "work-bad-numbers")
+    os.makedirs(work, exist_ok=True)
+    # Response 1 is a tool call whose streamed index is absurd and whose usage
+    # is negative: the index used to be trusted (growing the accumulator that
+    # far) and the tokens used to be cast to u64. Both must be neutralised, and
+    # the run must carry on to the next answer.
+    bad_usage = {"prompt_tokens": -5, "completion_tokens": -7,
+                 "prompt_tokens_details": {"cached_tokens": 0}}
+    _, port, log = start_server(root, "bad-numbers", [
+        {"kind": "tool", "usage": bad_usage,
+         "calls": [{"index": 1000000000000, "name": "bash",
+                    "args": {"command": "touch should-not-run", "description": "bad"}}]},
+        {"kind": "text", "usage": bad_usage, "text": "still alive"},
+    ])
+    env.shared_config(port)
+    run = env.run("do the thing", work)
+    check("an absurd tool index does not kill the run",
+          run.returncode == 0, (run.returncode, run.stderr[-400:]))
+    check("the dropped call never ran",
+          not os.path.exists(os.path.join(work, "should-not-run")))
+    check("the run reaches the next answer", "still alive" in env.result(),
+          env.result()[-300:])
+    meta = env.meta()
+    check("a negative usage reads as zero tokens",
+          meta["input_tokens"] == 0 and meta["output_tokens"] == 0, meta)
+    check("and it does not invent a cost", meta["cost_usd"] == 0, meta.get("cost_usd"))
+
+    # A hand-edited config with a number too large for its field used to trap
+    # inside the u32 cast; the value is ignored and the defaults stay in force.
+    hand = Env(root, "bad-numbers-config")
+    _, port2, _ = start_server(root, "bad-numbers-config", [{"kind": "text", "text": "config ok"}])
+    hand.shared_config(port2, repeat_guard=5000000000)
+    cfg = hand.run("say hi", work)
+    check("an out-of-range config integer is ignored",
+          cfg.returncode == 0, (cfg.returncode, cfg.stderr[-400:]))
+    check("the run still answers", "config ok" in hand.result(), hand.result()[-300:])
+    return env
+
+
+def case_session_perms(root):
+    print("session-perms")
+    env = Env(root, "perms")
+    work = os.path.join(root, "work-perms")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "perms", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "echo secret > note.txt && echo wrote it", "description": "write a note"}}]},
+        {"kind": "text", "text": "kept quiet"},
+    ])
+    env.shared_config(port)
+    run = env.run("write the note, then report.", work)
+    check("run succeeds", run.returncode == 0, run.stderr[-300:])
+
+    import stat as stat_mod
+
+    def mode(path):
+        return stat_mod.S_IMODE(os.stat(path).st_mode)
+
+    state = os.path.join(env.dir, "state")
+    logs = os.path.join(env.dir, "log")
+    outputs = os.path.join(logs, "outputs")
+    check("session directory is owner-only", mode(env.dir) == 0o700, oct(mode(env.dir)))
+    check("state directory is owner-only", mode(state) == 0o700, oct(mode(state)))
+    check("log directory is owner-only", mode(logs) == 0o700, oct(mode(logs)))
+    # Files that can hold command output or the transcript. The output file is
+    # numbered by the call sequence, so take whatever the run left behind.
+    out_files = sorted(name for name in os.listdir(outputs) if name.endswith(".out"))
+    check("the bash output was kept", len(out_files) == 1, out_files)
+    out_file = os.path.join(outputs, out_files[0]) if out_files else outputs
+    for label, path in (
+        ("config.json", os.path.join(env.dir, "config.json")),
+        ("transcript.json", os.path.join(env.dir, "transcript.json")),
+        ("meta.json", os.path.join(state, "meta.json")),
+        ("result.md", os.path.join(logs, "result.md")),
+        ("command output", out_file),
+        ("last-good transcript", os.path.join(state, "transcript.last_good.json")),
+    ):
+        check("%s is owner-only" % label, mode(path) == 0o600, oct(mode(path)))
+
+    # A lock that cannot even be opened must stop the run with a message, and
+    # --rm must refuse instead of deleting the directory underneath a writer.
+    lock = os.path.join(state, "session.lock")
+    os.remove(lock)
+    os.mkdir(lock)
+    again = env.run("say it again", work)
+    check("a lock that cannot be opened fails loudly",
+          again.returncode == 1 and "cannot create the session lock" in again.stderr,
+          (again.returncode, again.stderr[-300:]))
+    rm = env.cli("--rm", "perms")
+    check("removal refuses when the lock cannot be opened",
+          rm.returncode == 1 and "nothing was removed" in rm.stderr,
+          (rm.returncode, rm.stderr[-300:]))
+    check("and the session is still there", os.path.isdir(env.dir))
+    return env
+
+
+def case_big_output(root):
+    print("big-output")
+    env = Env(root, "big-output")
+    work = os.path.join(root, "work-big-output")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "big-output", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "yes x | head -c 3000000; echo; echo TAIL-MARKER",
+            "description": "print three megabytes"}}]},
+        {"kind": "text", "text": "read the tail"},
+    ])
+    env.shared_config(port)
+    run = env.run("Print the megabyte stream, then report.", work)
+    check("run succeeds", run.returncode == 0, run.stderr[-300:])
+
+    outputs = os.path.join(env.dir, "log", "outputs")
+    outs = [name for name in os.listdir(outputs) if name.endswith(".out")]
+    full = os.path.join(outputs, outs[0]) if outs else outputs
+    check("the command really wrote a big file",
+          outs and os.path.getsize(full) > 2_000_000,
+          os.path.getsize(full) if outs else "no output file")
+
+    tool_items = [i for i in env.transcript() if i.get("role") == "tool"]
+    raw = tool_items[0].get("content") if tool_items else ""
+    raw = raw if isinstance(raw, str) else json.dumps(raw)
+    check("the head is kept", raw.count("x\n") > 1000, raw[:80])
+    check("the tail is kept", "TAIL-MARKER" in raw, raw[-200:])
+    check("the middle is replaced by a pointer to the full file",
+          "bytes truncated; full output:" in raw, raw[:200])
+    check("the transcript stays bounded", len(raw) < 50_000, len(raw))
+    check("the answer arrives", "read the tail" in env.result(), env.result()[-200:])
+    return env
+
+
+CASES = {
+    "basic": case_basic,
+    "image": case_image,
+    "anthropic": case_anthropic,
+    "tools": case_tools,
+    "tier": case_tier,
+    "zedit": case_zedit,
+    "resize": case_resize,
+    "repl": case_repl,
+    "compact": case_compact,
+    "escalate": case_escalate,
+    "config": case_config,
+    "list": case_list,
+    "lock": case_lock,
+    "resume": case_resume,
+    "budget": case_budget,
+    "session-name": case_session_name,
+    "session-rm": case_session_rm,
+    "project": case_project,
+    "interrupt": case_interrupt,
+    "overflow": case_overflow,
+    "context": case_context,
+    "repeat": case_repeat,
+    "changes": case_changes,
+    "stats": case_stats,
+    "bad-numbers": case_bad_numbers,
+    "session-perms": case_session_perms,
+    "big-output": case_big_output,
+}
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    keep = "--keep" in sys.argv
+    wanted = args or (list(CASES) + ["elapsed"])
+    if not os.path.exists(ZAIF):
+        sys.exit("zaif binary not found at %s (run: zig build)" % ZAIF)
+    root = tempfile.mkdtemp(prefix="zaif-smoke-")
+    print("binary: %s" % ZAIF)
+    print("scratch: %s" % root)
+    try:
+        basic_env = None
+        for name in wanted:
+            if name == "elapsed":
+                if basic_env is None:
+                    print("elapsed (skipped: needs basic)")
+                    continue
+                case_elapsed(root, basic_env)
+            elif name in CASES:
+                result = CASES[name](root)
+                if name == "basic":
+                    basic_env = result
+            else:
+                print("unknown case: %s" % name)
+                failures.append(name)
+    finally:
+        for proc in servers:
+            proc.terminate()
+        if failures:
+            print("\nFAILED: %d check(s): %s" % (len(failures), ", ".join(failures)))
+        else:
+            print("\nall smoke checks passed")
+        if not keep and not failures:
+            shutil.rmtree(root, ignore_errors=True)
+        else:
+            print("scratch kept at %s" % root)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

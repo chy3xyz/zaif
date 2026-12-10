@@ -1,0 +1,409 @@
+# zaif — a terminal-based personal AI agent
+
+`zaif` is a terminal-based personal agent. It follows FreeHand's design: the
+model gets one bash tool, keeps its own transcript (`transcript.json`, editable
+by the model itself for compacting/recall), and every turn ends with a meter
+line showing context size, token totals and cost.
+
+## Quick start
+
+```sh
+export OPENAI_API_KEY=sk-...        # OpenAI-compatible chat endpoint
+zaif -p "fix the failing test in src/"      # one-shot task
+zaif                               # interactive REPL in the terminal
+```
+
+## Safety
+
+`zaif` runs with the permissions of the user who started it, and it does not
+ask before acting:
+
+- The bash tool runs arbitrary commands (`bash -lc`) in the workdir, with no
+  sandbox, no allow-list and no confirmation prompt. A model error or a prompt
+  injection is a command running as you.
+- `AGENTS.md` from the project and its parents is added to the system prompt
+  (see below), so a cloned repository can give the model instructions. Review
+  that file before running the agent in a checkout you do not trust, or pass
+  `--no-project`. Nothing in a fetched file, an issue, a README or a web page
+  is more trustworthy than the person who asked for the task.
+- The model can edit its own `transcript.json` and read files with bash.
+  Everything it prints is untrusted text: do not paste it into a shell.
+- The transcript stores command output, which includes whatever you asked for
+  (`env`, `.env`, API keys). Session directories are `0700` and their files
+  `0600`, so other accounts on the machine cannot read them, but backups and
+  copies made with your account carry the same content.
+- The request body (system prompt, project instructions, transcript) goes to
+  the configured `api_base`; only point `api_base` at a host you trust. The API
+  key itself is never written to the transcript or printed.
+
+For untrusted code, run the agent (or its workdir) inside a container or under
+a separate user account; the agent itself does not restrict what the tool can
+reach.
+
+## Command reference
+
+```
+zaif -p "TASK" [--session NAME] [--model M] [--workdir DIR] [--max-cost USD]
+                [--no-project]
+zaif --list [--json]
+zaif --stats [--json]
+zaif --rm NAME
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `-p`, `--prompt TASK` | The task; starts (or continues) the session |
+| `--session NAME` | Agent session name (default: `default`) |
+| `--model M` | Override the model for this run |
+| `--workdir DIR` | Working directory for the bash tool |
+| `--max-cost USD` | Stop before the next request once the session has spent this much (0 = no limit) |
+| `-i`, `--image PATH` | Attach an image to the prompt (repeatable) |
+| `--no-project` | Ignore the project's `AGENTS.md` for this run |
+| `--list` | List agent sessions |
+| `--json` | With `--list` or `--stats`, print the numbers as JSON |
+| `--rm NAME` | Delete a session directory (refused while a run holds it) |
+| `--stats` | Spend and token totals across every session in the AI directory |
+
+With `-p` the agent runs to completion and exits. Without it the REPL starts:
+type a task per line; REPL commands:
+
+| Command | Meaning |
+| --- | --- |
+| `/model M` | Switch model (persisted in the session config) |
+| `/status` | Meter totals for this session so far |
+| `/tools` | Which tools the prompt advertises, plus priming and compaction settings |
+| `/compact TOKENS` | Set (and persist) the compaction threshold; `/compact` alone prints it |
+| `/tokens [WINDOW]` | Show the context estimate and the window it is measured against; `WINDOW` sets (and persists) the assumed size, `0` detects it |
+| `/budget [USD]` | Show or set (and persist) the cost budget; `/budget 0` turns it off |
+| `/quit` | Leave the REPL (session state is kept) |
+
+## Sessions and the transcript
+
+State lives in `<cache>/zaif/ai/<session>/`: `config.json` (provider, model,
+api_key_env, api_base) and `transcript.json` (`{"items": [...]}`, rewritten
+every turn). The model may edit its own transcript with the bash tool; edits
+are adopted after a sha256 comparison, keeping unsaved trailing turns.
+
+New sessions inherit the shared config at `<cache>/zaif/ai/config.json` when it
+exists, so a provider, model or key variable set once there applies to every
+later session; a session `config.json` overrides it field by field.
+Point `ZEG_AI_DIR` at a directory to keep that shared file next to your
+sessions.
+
+`zaif --list` prints one line per session with its model, turn count and
+cost; `zaif --list --json` prints the same rows as a JSON array of
+`{name, model, turns, cost_usd, cost_known}`, for a script or a status bar
+that would rather not parse text. `zaif --rm NAME` deletes a whole session
+directory and exits 1 when a running agent holds its lock, so a removal can
+never race a run that is still writing into it.
+The system prompt lists the commands the model may lean on: a fixed set of
+well known tools (`rg fd jq git python3 curl`) plus whatever
+`"extra_tools": ["mytool"]` names in the config, each one only when it
+really is on PATH. Nothing extra is installed or bundled. An entry may carry a
+usage hint as `name=hint`, shown to the model in the same sentence; a bare name
+is usually ignored, because the model has no reason to guess the command line.
+The default `"tool_profile": "auto"` tiers by model name: cheap names
+(`flash`, `mini`, `small`, `lite`, `haiku`, `7b`...) get the list plus one
+nudge towards exact-replace editing, strong names (`opus`, `sonnet`, `gpt-5`,
+`reasoner`, `405b`, `v4-pro`...) and unknown names get the list alone. Measured
+with `tools/ai-smoke/ab.py` (3 tasks x 3 repeats, 9/9 passing everywhere):
+`deepseek-flash` 5.3 turns / 10.8k tokens with the nudge versus 5.7 / 15.4k
+without, `deepseek-v4-pro` 6.1 / 15.7k with versus 5.9 / 12.2k without. Force
+one behaviour with `"minimal"` or `"full"`; `"off"` hides the list.
+On the cheap tier the prompt also carries one line of discipline - "After a
+check passes, stop and report. Never print a whole file" - because that is
+where a small model spends its tokens. Measured on deepseek-flash, three tasks,
+three repeats, 9/9 passing in every arm:
+
+| variant | turns | tokens | cost |
+| --- | --- | --- | --- |
+| list + nudge | 5.7 | 19.5k +/- 27.3k | $0.0204 |
+| + 8k tool output cap | 5.9 | 13.4k +/- 8.6k | $0.0144 |
+| + stop-and-report line | 5.3 | 10.8k +/- 6.9k | $0.0119 |
+
+The gain is mostly in the tail: the uncapped arm had one 91k-token run.
+`"instruction"` in the config replaces that default line.
+Failures escalate instead of priming: once the same command has failed twice in
+a run (a retry that failed again, not two unrelated mistakes), the next tool
+result carries a one-line harness note pointing at the
+exact-replace command (only when one is installed), so a model that is already
+struggling hears about the tool and a run that is going well never does.
+`"escalate": false` turns that off.
+
+## Config reference
+
+A session reads its `config.json` over the shared one at the root of the AI
+directory (see above), field by field.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `model` | `gpt-6-astra` | Model id |
+| `provider` | `openai-chat` | `openai-chat` or `anthropic` |
+| `api_base` | OpenAI | Chat-completions or Messages base URL |
+| `api_key_env` | `OPENAI_API_KEY` | Variable holding the key |
+| `workdir` | current directory | Where the bash tool runs |
+| `bash_timeout_s` | `120` | Per-command timeout; the process group is killed |
+| `tool_output_max_chars` | `40000` | Tool output cap before the middle is cut |
+| `max_turns` | `1000` | Turn cap; the run exits 1 at the limit |
+| `max_cost_usd` | `0` | Stop before the next request once the session has spent this much USD (0 = no limit) |
+| `request_max_retries` | `4` | Retries on 408/409/429/5xx and connection errors, 1s, 2s, 3s... |
+| `extra_tools` | `[]` | Commands advertised to the model: `name` or `name=hint` |
+| `tool_profile` | `auto` | `auto`, `off`, `minimal` or `full` |
+| `escalate` | `true` | Nudge after the same command fails twice |
+| `instruction` | empty | Extra prompt line; replaces the cheap-tier default |
+| `bash_env_allow` | `[]` | Secret-looking env names the bash tool may keep |
+| `image_max_pixels` | `2500000` | Larger images are shrunk with `sips`/`magick` before attaching (0 = never) |
+| `compact_after_turns` | `3` | How many recent turns stay intact when compaction runs |
+| `compact_over_tokens` | `0` | Compact only once the last request used more than this many tokens (0 = never) |
+| `project_file` | `AGENTS.md` | Instruction file to look for above the workdir; empty disables the lookup |
+| `repeat_guard` | `5` | Stop after this many identical tool results in a row (0 = off) |
+| `context_window` | `0` | Tokens the model holds, for the headroom estimate (0 = guess from the model name) |
+| `report_changes` | `true` | List the files a task changed in result.md |
+| `project_max_chars` | `8000` | How much of that file goes into the prompt (0 = all of it) |
+
+Secret-looking variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
+`*_PASSWD`, `*_CREDENTIALS`) are stripped from the bash tool's environment, so
+a model cannot read an API key with `env`; list what a workflow needs in
+`bash_env_allow`. A number in `config.json` that does not fit its field (a
+turn cap of 5e9, a negative token count) is ignored rather than fatal, and so
+is a provider reply whose tool-call index or token count makes no sense. When a
+run ends without a final answer (turn cap, HTTP error, empty replies),
+`result.md` still exists and starts with `[zaif] no final answer: <reason>`. Compaction is a pressure valve rather
+than a schedule: set `compact_over_tokens` and, once a request has actually used
+more than that, tool outputs older than the last `compact_after_turns` turns are
+replaced by a one-line note in the request only. `transcript.json` keeps the
+full text, so the model can still read or edit it. Off by default, and the
+measurements say to leave it that way: on short tasks it costs more than it
+saves (19.6k tokens without, 23.3k with), and on the long-horizon task it is a
+wash over ten paired runs (32.3k with against 34.2k without, cost slightly
+higher). Raise the threshold well above your usual context before expecting a
+win.
+
+## Budgets
+
+`--max-cost USD` (`max_cost_usd` in `config.json`, or `/budget USD` in the REPL)
+stops a run before it pays for the next request once the session has spent that
+much, so an unattended loop cannot quietly run up a bill. The check sits at the
+top of the loop rather than mid-turn: the transcript ends with the previous tool
+result, so raising the limit resumes exactly where the run stopped. `result.md`
+then reads `[zaif] no final answer: cost budget reached: $0.0104 of $0.0100`.
+The budget compares the session total (the figure `/status` prints), not the
+current run, and a model missing from the price table reports `cost n/a` and is
+never cut off - guessing a price would stop runs that cost nothing. Like
+`--model`, the flag seeds a new session while a resumed session keeps its stored
+value; `/budget` is what changes it afterwards.
+
+## Spend summary
+
+`--stats` adds up every session under the AI directory, so the question
+"what has this tool cost me" does not need the directory opened by hand:
+
+```
+sessions: 3   turns: 13   cost: $0.3000
+tokens: 1.6k in (400 cached), 160 out
+
+model                   sessions  turns        in       out   cost
+deepseek-chat                  2     13      1.5k       150   $0.3000
+claude-sonnet                  1      2       500        50   $0.0000 *
+
+ * this row includes a session with no price
+```
+
+It reads `meta.json` and never touches a transcript, so it is safe to run
+while another session is working. Sessions are grouped by the model they ran,
+and a session with no model recorded (one that was removed before its first
+run) lands in `(unset)`. A model the price table does not know is counted in
+the tokens but not in the cost; when that happens the total line says how many
+sessions were priced, and a partly unpriced model row gets a `*`.
+`--stats --json` prints the same numbers for scripts: `sessions`, `turns`,
+`input_tokens`, `cached_tokens`, `output_tokens`, `cost_usd`,
+`priced_sessions`, and a `models` array with one row per model.
+## Interrupting a run
+
+Ctrl+C stops the run at the first safe point. The command running in the bash
+tool is killed together with its process group, its tool result grows a line
+saying it was interrupted, and the run exits with 130 (the code a shell reports
+for an interrupted command) after writing
+`[zaif] no final answer: interrupted (Ctrl+C); run the same task again to continue`
+to `result.md`. Nothing is lost: the transcript ends with the tool
+result that command produced, so running the same task again continues from
+there instead of starting over. A press between requests drops the request in
+flight and records the same resumable stop; a press at the REPL prompt returns
+to the prompt with
+`[interrupted] back to the prompt; what finished is kept`.
+
+## When the model loops
+
+A model can get stuck: the same command, the same answer, five times, while the
+meter runs. The agent notices on its own. When a tool call has exactly the same
+arguments and exactly the same output as the previous one, the result grows a
+line saying so - "nothing has changed, so take a different step" - which is
+usually enough to break the loop, and the count is in the line so the model can
+see it is repeating itself.
+
+If it happens five times in a row (the `repeat_guard` default) the task stops,
+with the transcript saved and the reason in result.md:
+
+    zaif: the same command returned the same output 5 times in a row; stopped so the rest of the budget is not spent on a loop (repeat_guard in the config allows more)
+
+Nothing is lost: the transcript ends with the tool result, so a better prompt -
+or a raised limit - continues from there. The count resets per task, so a
+deliberate re-read after a change is not a repeat. `repeat_guard` sets the
+limit, and 0 turns both the note and the stop off.
+
+## What a run changed
+
+A transcript says what the agent ran; result.md also says what the tree looks
+like afterwards. At the start of a task the working directory is walked once
+(relative path, size, modification time), and when the task ends the two
+snapshots are diffed:
+
+    ## Files changed
+
+    2 added, 1 modified, 1 removed
+
+    - added `src/report.zig`
+    - modified `src/main.zig`
+    - removed `old/report.zig`
+
+The same summary goes to stderr, so a headless run says
+`zaif: 4 files changed (2 added, 1 modified, 1 removed)` without opening
+anything. A run that touched nothing says `no files changed` and adds no
+section: an empty heading is noise.
+
+This is a metadata comparison, not a content diff. A rewrite that keeps both the
+size and the modification time is invisible - the trade for a walk that costs
+milliseconds. Directories named `.git`, `.zig-cache`,
+`zig-out`, `node_modules`, `__pycache` and
+`.venv` are left out, because build output would bury the three lines
+that matter, and the list stops at 40 paths with the rest summarised.
+`report_changes: false` turns the walk off, and `/tools` shows whether it
+is on.
+
+## Context headroom
+
+The budget in dollars is not the only wall: a transcript can outgrow the
+model's window. Before every request the agent estimates what it is about
+to send (four characters per token, a fixed cost per image, plus the system
+prompt) and compares it with the window it assumes - 128k for DeepSeek, 200k
+for Claude, a million for Gemini, `context_window` when you set it.
+At 85% it says so once, early enough to act:
+
+    zaif: about 109600 of 128000 context tokens are in use (85%); /compact TOKENS prunes old tool output, and a new session starts clean
+
+Inside the REPL, `/tokens` answers the same question on demand:
+
+    zaif> /tokens
+    context: about 34.5k tokens in 62 messages of 128.0k (26%)
+    last request: 33.1k tokens as the provider counted them
+
+The estimate is deliberately rough - it ignores the tool definitions and the
+exact tokeniser - but it errs high, which is what you want from a warning.
+`/tokens 200000` records a window the name does not reveal; `/tokens 0` goes
+back to detecting it. A model nobody knows stays quiet rather than warning about a
+number it invented, and an overrun is still recovered by the trim described
+below.
+
+## Long transcripts
+
+Two defences keep a long session from dying on context. When
+`compact_over_tokens` is set and the last request was larger than that, old tool
+outputs are elided before the next one is sent. If the provider still refuses with a "too long"
+error (HTTP 400/413 with a context-length message, in either provider's
+wording), the agent drops the oldest half of the conversation - always keeping
+at least two user messages - and retries, twice at most per run.
+
+The cut lands on a user turn, so no tool result is left without the call that
+produced it, and a note in front of the first kept message tells the model what
+happened. The transcript on disk is rewritten to match, because that file is
+what the next request sends; the version before the trim is kept at
+`state/trim-N.json`, so nothing is lost for good. stderr says so:
+
+```
+zaif: the model refused the request as too long; dropped 8 of 13 messages and retrying (copy: /cache/zaif/ai/default/state/trim-4.json)
+```
+
+## Project instructions
+
+A repository's own rules belong in the prompt, not in every task. Before the
+first request, `zaif` looks for `AGENTS.md` (`project_file`) in the workdir
+and then in each parent directory, stopping at the directory that holds `.git`
+— a task started in `src/parser` still sees the conventions kept at the
+repository root, while a file above the checkout stays out of it. The text is
+appended to the system prompt under `## Project instructions`, and the fixed
+rules above win where the two disagree. `stderr` notes what was used:
+
+```
+[harness] project instructions: /repo/AGENTS.md (2413 chars)
+```
+
+The file is untrusted input from the repository: it can tell the model to do
+anything the bash tool can do, so read it before letting a checkout drive the
+agent (see [Safety](#safety)).
+
+Long files are cut at `project_max_chars` (8000 by default) with a note in the
+prompt saying how long the file is and that the rest can be read with the bash
+tool — a silent cut would leave the model following half a rule. `--no-project`
+skips the file for one run (a task about a different project, or a prompt that
+should not depend on local state); setting `project_file` to `""` turns the
+lookup off for a session.
+
+## Providers and models
+
+OpenAI-compatible chat endpoints are the default (`$OPENAI_API_KEY`, or
+`api_key_env`/`api_base` in the session `config.json`). Set
+`"provider": "anthropic"` and `$ANTHROPIC_API_KEY` for the Anthropic Messages
+API. Model output streams live over SSE where the server supports it and falls
+back to buffered mode otherwise. A streaming request rejected with 4xx/5xx
+falls back automatically; a mid-stream rejection surfaces as an error and the
+turn is retried buffered.
+
+## Testing
+
+`make ai-smoke` runs the harness against a scripted fake provider: no
+network, no API key, real binary. It covers the tool round-trip, image
+rejection fallback, the Anthropic wire shape, shared-config inheritance,
+session locking, max_turns resume, per-run elapsed time, the cost-budget stop
+and resume, session-name validation, session removal with a JSON listing, and
+the project-instruction lookup from a subdirectory (including the ways to skip
+it and the note left when a long file is clipped), and stopping a run with
+Ctrl+C (the process group is killed, the transcript stays resumable, exit 130),
+the recovery from a "too long" refusal (oldest turns dropped, the payload
+smaller, a copy of the transcript kept), the headroom estimate (a guessed window, a
+stored one, the warning at 85%, an unknown model staying quiet), and the loop
+guard (stop, resume, and 0 turning it off), the files-changed report
+(added, modified and removed paths, a quiet run, and the switch that turns it off),
+the spend summary (its totals agreeing with `--list --json`, and an empty
+AI directory), and provider numbers that used to trap (an unbelievably large
+tool-call index is dropped, negative token counts meter as zero, and an
+out-of-range number in `config.json` leaves the defaults in force).
+
+For model capability rather than harness behaviour, `tools/ai-smoke/live.py`
+runs four graded tasks against a real provider (it spends tokens; see
+`tools/ai-smoke/README.md`).
+
+## Images
+
+Mention an image path in your prompt (quoted or bare token ending in
+`.png/.jpg/.jpeg/.gif/.webp`, up to 4 MB) and it is sent to the model as an
+image part:
+
+```sh
+zaif -p "look at /tmp/shot.png and describe the layout"
+```
+
+If the API rejects images (400/422), they are replaced by placeholder text and
+the run continues. The model can also add image parts itself by editing the
+transcript.
+
+## Meter
+
+Every turn ends with a meter line:
+
+```
+[harness] turn 3 | context 12.4k tokens | total in 31.2k (cached 18.0k) out 2.1k | $0.04 | 1.8 min elapsed
+```
+
+When run inside a zaif pane, the pane title also carries the latest meter
+summary (e.g. `AI done t3 0.1k $0.00`) via `zaif action rename-pane`, so cost
+and progress are visible at a glance.

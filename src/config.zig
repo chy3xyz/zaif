@@ -1,0 +1,342 @@
+//! AI session configuration: the schema, the shared/session merge and the file
+//! format. Kept apart from the agent loop so it can be unit tested.
+
+const std = @import("std");
+const Io = std.Io;
+
+/// Every file zaif writes under the AI directory can end up holding whatever a
+/// command printed (env, .env, tokens), so they are created owner-only instead
+/// of following the umask. Directories use 0o700.
+pub const file_permissions: std.Io.Dir.Permissions = .fromMode(0o600);
+
+pub const Config = struct {
+    model: []const u8 = "gpt-6-astra",
+    provider: []const u8 = "openai-chat",
+    api_base: []const u8 = "https://api.openai.com/v1",
+    api_key_env: []const u8 = "OPENAI_API_KEY",
+    bash_timeout_s: u32 = 120,
+    tool_output_max_chars: usize = 40_000,
+    max_turns: u32 = 1000,
+    /// Stop before the next request once the session has spent this many USD
+    /// (0 = no limit). An unpriced model reports cost_known = false and does
+    /// not count towards it; see meter.zig.
+    max_cost_usd: f64 = 0,
+    request_max_retries: u32 = 4,
+    /// Working directory the bash tool runs in (absolute).
+    workdir: ?[]const u8 = null,
+    /// Extra commands to advertise to the model when they are on PATH.
+    extra_tools: []const []const u8 = &.{},
+    /// Tool priming: auto (tier by model name), off, minimal or full.
+    tool_profile: []const u8 = "auto",
+    /// Nudge the model towards the tools once two commands in this run failed.
+    escalate: bool = true,
+    /// Extra sentence appended to the system prompt (user supplied).
+    instruction: []const u8 = "",
+    /// Secret-looking environment names the bash tool may keep.
+    bash_env_allow: []const []const u8 = &.{},
+    /// Images above this many pixels are resized before attaching (0 = never).
+    image_max_pixels: usize = 2_500_000,
+    /// How many recent assistant turns stay intact when compaction triggers.
+    compact_after_turns: u32 = 3,
+    /// Compact only once the last request already used more than this many
+    /// tokens (0 = never). A pressure valve, not a schedule.
+    compact_over_tokens: usize = 0,
+    /// The project's own instruction file, looked for from the workdir upwards
+    /// (empty = never look).
+    project_file: []const u8 = "AGENTS.md",
+    /// How many chars of that file reach the system prompt (0 = all of it).
+    project_max_chars: usize = 8000,
+    /// How many tokens the model's window holds, for the headroom estimate
+    /// (0 = guess from the model name, unknown models stay quiet).
+    context_window: usize = 0,
+    /// Stop after this many identical tool results in a row (0 = never stop,
+    /// which also turns the "nothing changed" note off).
+    repeat_guard: u32 = 5,
+    /// Say in result.md which files the task changed in the working directory.
+    report_changes: bool = true,
+};
+
+pub fn getStr(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+    const v = obj.get(key) orelse return null;
+    return switch (v) {
+        .string => |s| s,
+        else => null,
+    };
+}
+
+/// A JSON float as an integer, or null when it is not one a caller can use.
+///
+/// Tool arguments are written by the model, and @intFromFloat is undefined
+/// behaviour (a panic in safe builds) for anything that does not fit: 1e300,
+/// NaN or +/-inf from a garbled reply used to abort the process. Such values
+/// read as "not given", so the caller's default applies.
+pub fn floatToInt(f: f64) ?i64 {
+    if (!std.math.isFinite(f)) return null;
+    const t = @trunc(f);
+    const min_f: f64 = @floatFromInt(std.math.minInt(i64));
+    const max_f: f64 = @floatFromInt(std.math.maxInt(i64));
+    // maxInt(i64) rounds up to 2^63 as f64, so the upper bound is exclusive.
+    if (t < min_f or t >= max_f) return null;
+    return @intFromFloat(t);
+}
+
+pub fn getInt(obj: std.json.ObjectMap, key: []const u8) ?i64 {
+    const v = obj.get(key) orelse return null;
+    return switch (v) {
+        .integer => |i| i,
+        .float => |f| floatToInt(f),
+        else => null,
+    };
+}
+
+/// Field-specific limits, kept apart from the table so the table stays a mirror
+/// of the struct itself.
+fn intInRange(name: []const u8, n: i64) bool {
+    if (n < 0) return false;
+    if (std.mem.eql(u8, name, "bash_timeout_s")) return n > 0 and n <= 86400;
+    if (std.mem.eql(u8, name, "max_turns")) return n > 0;
+    if (std.mem.eql(u8, name, "tool_output_max_chars")) return n > 0;
+    return true;
+}
+
+fn dupeStringList(alloc: std.mem.Allocator, arr: std.json.Array) ![]const []const u8 {
+    var list: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (arr.items) |item| switch (item) {
+        .string => |s| try list.append(alloc, try alloc.dupe(u8, s)),
+        else => {},
+    };
+    return try list.toOwnedSlice(alloc);
+}
+
+/// Apply one config object over cfg. The loop walks the Config struct itself,
+/// so adding a field needs no change here (or in toJson below).
+pub fn applyConfigObject(alloc: std.mem.Allocator, obj: std.json.ObjectMap, cfg: *Config) !void {
+    const info = @typeInfo(Config).@"struct";
+    inline for (info.field_names, info.field_types) |name, T| {
+        if (obj.get(name)) |value| {
+            if (@typeInfo(T) == .pointer) {
+                const child = @typeInfo(T).pointer.child;
+                if (child == u8) {
+                    if (value == .string) @field(cfg, name) = try alloc.dupe(u8, value.string);
+                } else if (@typeInfo(child) == .pointer and @typeInfo(child).pointer.child == u8) {
+                    if (value == .array) @field(cfg, name) = try dupeStringList(alloc, value.array);
+                }
+            } else if (@typeInfo(T) == .optional) {
+                const child = @typeInfo(T).optional.child;
+                if (@typeInfo(child) == .pointer and @typeInfo(child).pointer.child == u8) {
+                    if (value == .string) @field(cfg, name) = try alloc.dupe(u8, value.string);
+                }
+            } else if (@typeInfo(T) == .int) {
+                if (value == .integer and intInRange(name, value.integer)) {
+                    // A hand-edited config.json can hold a number that fits
+                    // i64 but not the field's u32; @intCast would trap.
+                    if (std.math.cast(T, value.integer)) |n| @field(cfg, name) = n;
+                }
+            } else if (@typeInfo(T) == .float) {
+                if (value == .float) @field(cfg, name) = value.float;
+                if (value == .integer) @field(cfg, name) = @floatFromInt(value.integer);
+            } else if (@typeInfo(T) == .bool) {
+                if (value == .bool) @field(cfg, name) = value.bool;
+            }
+        }
+    }
+    // Unknown keys are almost always typos; say so instead of silently ignoring them.
+    for (obj.keys()) |key| {
+        var known = false;
+        inline for (info.field_names) |name| {
+            if (std.mem.eql(u8, name, key)) known = true;
+        }
+        if (!known) std.debug.print("zaif: unknown config key \"{s}\"\n", .{key});
+    }
+}
+
+/// Load session config.json over a base config. Strings are duped into
+/// the arena allocator when present.
+pub fn loadConfigOver(alloc: std.mem.Allocator, path: []const u8, io: Io, base: Config) !Config {
+    var cfg: Config = base;
+    const raw = Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(1 << 20)) catch |err| {
+        if (err != error.FileNotFound) std.debug.print("zaif: cannot read config {s}: {s}\n", .{ path, @errorName(err) });
+        return cfg;
+    };
+    defer alloc.free(raw);
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, alloc, raw, .{}) catch {
+        std.debug.print("zaif: {s} is not valid JSON; the fields in it are ignored\n", .{path});
+        return cfg;
+    };
+    if (parsed != .object) return cfg;
+    try applyConfigObject(alloc, parsed.object, &cfg);
+    // A typo in an enum-like value silently changes behaviour; say it once per file.
+    if (!std.mem.eql(u8, cfg.provider, "openai-chat") and
+        !std.mem.eql(u8, cfg.provider, "openai") and
+        !std.mem.eql(u8, cfg.provider, "anthropic"))
+    {
+        std.debug.print("zaif: unknown provider \"{s}\" in {s}; treating it as openai-chat\n", .{ cfg.provider, path });
+    }
+    if (!std.mem.eql(u8, cfg.tool_profile, "auto") and
+        !std.mem.eql(u8, cfg.tool_profile, "off") and
+        !std.mem.eql(u8, cfg.tool_profile, "minimal") and
+        !std.mem.eql(u8, cfg.tool_profile, "full"))
+    {
+        std.debug.print("zaif: unknown tool_profile \"{s}\" in {s}; using auto\n", .{ cfg.tool_profile, path });
+    }
+    return cfg;
+}
+
+/// Load one config file over the built-in defaults.
+pub fn loadConfig(alloc: std.mem.Allocator, path: []const u8, io: Io) !Config {
+    return loadConfigOver(alloc, path, io, .{});
+}
+
+/// Session config over the shared one: base dir config.json first, then the session's.
+pub fn loadSessionConfig(alloc: std.mem.Allocator, base_dir: []const u8, path: []const u8, io: Io) !Config {
+    const shared = try std.fmt.allocPrint(alloc, "{s}/config.json", .{base_dir});
+    const cfg = try loadConfig(alloc, shared, io);
+    return loadConfigOver(alloc, path, io, cfg);
+}
+
+/// Serialise a whole Config, again driven by the struct.
+pub fn toJson(alloc: std.mem.Allocator, cfg: Config) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var om: std.json.ObjectMap = .{};
+    const info = @typeInfo(Config).@"struct";
+    inline for (info.field_names, info.field_types) |name, T| {
+        const value = @field(cfg, name);
+        if (@typeInfo(T) == .pointer) {
+            const child = @typeInfo(T).pointer.child;
+            if (child == u8) {
+                try om.put(a, name, .{ .string = value });
+            } else if (@typeInfo(child) == .pointer and @typeInfo(child).pointer.child == u8) {
+                var arr = std.json.Array.init(a);
+                for (value) |item| try arr.append(.{ .string = item });
+                try om.put(a, name, .{ .array = arr });
+            }
+        } else if (@typeInfo(T) == .optional) {
+            try om.put(a, name, .{ .string = value orelse "" });
+        } else if (@typeInfo(T) == .int) {
+            try om.put(a, name, .{ .integer = @intCast(value) });
+        } else if (@typeInfo(T) == .float) {
+            try om.put(a, name, .{ .float = value });
+        } else if (@typeInfo(T) == .bool) {
+            try om.put(a, name, .{ .bool = value });
+        }
+    }
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    errdefer aw.deinit();
+    try std.json.Stringify.value(std.json.Value{ .object = om }, .{ .whitespace = .indent_1 }, &aw.writer);
+    try aw.writer.writeAll("\n");
+    return try aw.toOwnedSlice();
+}
+
+pub fn saveConfig(alloc: std.mem.Allocator, io: Io, path: []const u8, cfg: Config) !void {
+    const text = try toJson(alloc, cfg);
+    defer alloc.free(text);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text, .flags = .{ .permissions = file_permissions } });
+}
+
+test "config object parsing fills the documented fields" {
+    const raw =
+        \\{"model":"m","provider":"anthropic","max_turns":7,"escalate":false,"tool_profile":"full","extra_tools":["zedit=hint"],"bash_env_allow":["GH_TOKEN"]}
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    var cfg: Config = .{};
+    try applyConfigObject(a, parsed.object, &cfg);
+    try std.testing.expectEqualStrings("m", cfg.model);
+    try std.testing.expectEqualStrings("anthropic", cfg.provider);
+    try std.testing.expectEqual(@as(u32, 7), cfg.max_turns);
+    try std.testing.expectEqual(false, cfg.escalate);
+    try std.testing.expectEqualStrings("full", cfg.tool_profile);
+    try std.testing.expectEqual(@as(usize, 1), cfg.extra_tools.len);
+    try std.testing.expectEqualStrings("GH_TOKEN", cfg.bash_env_allow[0]);
+}
+
+test "a full config round-trips through the serialiser" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{
+        .model = "m2",
+        .api_base = "http://x/v1",
+        .bash_timeout_s = 9,
+        .tool_output_max_chars = 1234,
+        .max_turns = 21,
+        .workdir = "/tmp/w",
+        .extra_tools = &.{ "zedit=hint", "rg" },
+        .tool_profile = "minimal",
+        .escalate = false,
+        .instruction = "be brief",
+        .bash_env_allow = &.{"GH_TOKEN"},
+        .compact_after_turns = 8,
+        .max_cost_usd = 0.75,
+    };
+    const text = try toJson(a, cfg);
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+    var back: Config = .{};
+    try applyConfigObject(a, parsed.object, &back);
+    try std.testing.expectEqualStrings(cfg.model, back.model);
+    try std.testing.expectEqualStrings(cfg.api_base, back.api_base);
+    try std.testing.expectEqual(cfg.max_turns, back.max_turns);
+    try std.testing.expectEqual(cfg.tool_output_max_chars, back.tool_output_max_chars);
+    try std.testing.expectEqual(cfg.escalate, back.escalate);
+    try std.testing.expectEqualStrings(cfg.instruction, back.instruction);
+    try std.testing.expectEqualStrings(cfg.workdir.?, back.workdir.?);
+    try std.testing.expectEqual(cfg.extra_tools.len, back.extra_tools.len);
+    try std.testing.expectEqualStrings(cfg.extra_tools[1], back.extra_tools[1]);
+    try std.testing.expectEqualStrings(cfg.bash_env_allow[0], back.bash_env_allow[0]);
+    try std.testing.expectEqual(cfg.compact_after_turns, back.compact_after_turns);
+    try std.testing.expectApproxEqAbs(cfg.max_cost_usd, back.max_cost_usd, 1e-9);
+}
+
+test "max_cost_usd takes a float or a whole number" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = "{\"max_cost_usd\":0.25}";
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    var cfg: Config = .{};
+    try applyConfigObject(a, parsed.object, &cfg);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.25), cfg.max_cost_usd, 1e-9);
+
+    const raw_int = "{\"max_cost_usd\":2}";
+    const parsed_int = try std.json.parseFromSliceLeaky(std.json.Value, a, raw_int, .{});
+    var cfg_int: Config = .{};
+    try applyConfigObject(a, parsed_int.object, &cfg_int);
+    try std.testing.expectApproxEqAbs(@as(f64, 2), cfg_int.max_cost_usd, 1e-9);
+}
+test "a float that does not fit an integer reads as not given" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The model writes timeout_s; 1e300 used to go straight into
+    // @intFromFloat and abort the process.
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"timeout_s\":1e300}", .{});
+    try std.testing.expectEqual(@as(?i64, null), getInt(parsed.object, "timeout_s"));
+
+    const fractional = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"timeout_s\":30.9}", .{});
+    try std.testing.expectEqual(@as(?i64, 30), getInt(fractional.object, "timeout_s"));
+
+    try std.testing.expectEqual(@as(?i64, null), floatToInt(std.math.inf(f64)));
+    try std.testing.expectEqual(@as(?i64, null), floatToInt(-std.math.inf(f64)));
+    try std.testing.expectEqual(@as(?i64, null), floatToInt(std.math.nan(f64)));
+    try std.testing.expectEqual(@as(?i64, 7), floatToInt(7.9));
+}
+
+test "an integer outside the field range is ignored instead of trapping" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // 5e9 fits i64 but not repeat_guard u32; the cast used to trap on a
+    // hand-edited config.json.
+    const raw = "{\"repeat_guard\":5000000000,\"max_turns\":5}";
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    var cfg: Config = .{};
+    try applyConfigObject(a, parsed.object, &cfg);
+    try std.testing.expectEqual(@as(u32, 5), cfg.repeat_guard);
+    try std.testing.expectEqual(@as(u32, 5), cfg.max_turns);
+}
