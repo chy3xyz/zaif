@@ -9,6 +9,11 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    // The agent calls a few POSIX entry points (getcwd, write, mkdir) through
+    // extern "c" declarations. macOS always links libSystem, but on Linux
+    // libc has to be requested explicitly or those declarations fail to
+    // compile ("dependency on libc must be explicitly specified").
+    agent_mod.link_libc = true;
 
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
