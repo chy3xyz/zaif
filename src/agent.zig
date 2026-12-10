@@ -137,24 +137,30 @@ fn meterTitle(buf: []u8, turn: u32, last_ctx: i64, cost: f64, cost_known: bool, 
 /// Push the meter title into this pane's frame title so AI progress is
 /// visible in the host terminal while the agent runs. An embedding host
 /// supplies `title_fn`; otherwise the pane id comes from `ZAIF_PANE_ID` and
-/// the title is handed to the host's `action rename-pane`. No-op outside a
-/// pane.
+/// the title is handed to the host multiplexer. No-op outside a pane.
 fn pushPaneTitle(ctx: *Ctx, text: []const u8) void {
     if (ctx.title_fn) |f| {
         f(ctx.title_ctx, text);
         return;
     }
-    const alloc = ctx.alloc;
-    const io = ctx.io;
-    _ = alloc;
     const pane_env = std.c.getenv("ZAIF_PANE_ID") orelse return;
     const pane_id = std.mem.span(pane_env);
     if (pane_id.len == 0) return;
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const exe_len = std.process.executablePath(io, &exe_buf) catch return;
-    const exe = exe_buf[0..exe_len];
+    spawnHostRename(ctx.io, text, pane_id);
+}
+
+/// Hand the pane title to the host multiplexer:
+/// `zeg action rename-pane <text> --pane-id <id>`. `ZAIF_HOST_BIN` overrides
+/// the binary; a bare name is looked up on PATH. Failures are ignored: the
+/// title is a nicety, never a reason to fail a turn.
+fn spawnHostRename(io: Io, text: []const u8, pane_id: []const u8) void {
+    const host: []const u8 = if (std.c.getenv("ZAIF_HOST_BIN")) |h| std.mem.span(h) else "zeg";
+    if (host.len == 0) return;
+    const expand: std.process.ArgExpansion =
+        if (std.mem.indexOfScalar(u8, host, '/') == null) .expand else .no_expand;
     var child = std.process.spawn(io, .{
-        .argv = &.{ exe, "action", "rename-pane", text, "--pane-id", pane_id },
+        .argv = &.{ host, "action", "rename-pane", text, "--pane-id", pane_id },
+        .expand_arg0 = expand,
         .environ_map = null,
         .stdin = .ignore,
         .stdout = .ignore,
@@ -1858,6 +1864,52 @@ test "a context overflow is recognised in both providers' words" {
     try std.testing.expect(looksLikeContextOverflow("prompt is too long: 210000 tokens > 200000 maximum"));
     try std.testing.expect(!looksLikeContextOverflow("invalid api key"));
     try std.testing.expect(!looksLikeContextOverflow("the image is too large"));
+}
+
+test "the pane title is handed to the host binary" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(dir);
+
+    const host_path = try std.fmt.allocPrint(alloc, "{s}/fake-host", .{dir});
+    defer alloc.free(host_path);
+    const out_path = try std.fmt.allocPrint(alloc, "{s}/argv.txt", .{dir});
+    defer alloc.free(out_path);
+
+    // A stand-in for the host multiplexer: it records the argv it was given.
+    // The output path is baked into the script, because a child does not see
+    // an environment variable this process sets after it started.
+    const script = try std.fmt.allocPrint(alloc, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{s}'\n", .{out_path});
+    defer alloc.free(script);
+    try tmp.dir.writeFile(io, .{ .sub_path = "fake-host", .data = script });
+
+    const host_z = try alloc.dupeSentinel(u8, host_path, 0);
+    defer alloc.free(host_z);
+    // writeFile does not promise the mode, so make the stand-in executable.
+    _ = std.c.chmod(host_z.ptr, 0o755);
+
+    const Env = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    _ = Env.setenv("ZAIF_HOST_BIN", host_z.ptr, 1);
+    defer {
+        _ = Env.unsetenv("ZAIF_HOST_BIN");
+    }
+
+    spawnHostRename(io, "AI t3 12.0k $0.42", "7");
+
+    const recorded = try std.Io.Dir.cwd().readFileAlloc(io, out_path, alloc, .limited(4096));
+    defer alloc.free(recorded);
+    try std.testing.expect(std.mem.indexOf(u8, recorded, "action") != null);
+    try std.testing.expect(std.mem.indexOf(u8, recorded, "rename-pane") != null);
+    try std.testing.expect(std.mem.indexOf(u8, recorded, "AI t3 12.0k $0.42") != null);
+    try std.testing.expect(std.mem.indexOf(u8, recorded, "--pane-id") != null);
+    try std.testing.expect(std.mem.indexOf(u8, recorded, "7") != null);
 }
 
 test {

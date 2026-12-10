@@ -436,6 +436,8 @@ Every turn ends with a meter line:
 [harness] turn 3 | context 12.4k tokens | total in 31.2k (cached 18.0k) out 2.1k | $0.04 | 1.8 min elapsed
 ```
 
-When run inside a zaif pane, the pane title also carries the latest meter
-summary (e.g. `AI done t3 0.1k $0.00`) via `zaif action rename-pane`, so cost
-and progress are visible at a glance.
+When run inside a host pane (zeg exports `ZAIF_PANE_ID` for every pane child),
+the pane title also carries the latest meter summary (e.g.
+`AI done t3 0.1k $0.00`): zaif runs `zeg action rename-pane <title> --pane-id
+$ZAIF_PANE_ID` for it. `ZAIF_HOST_BIN` overrides the binary, and a host that
+embeds zaif can pass `title_fn` instead of spawning anything.

@@ -170,6 +170,8 @@ fn printHelp() void {
         \\  ANTHROPIC_API_KEY     Anthropic Messages API (provider: anthropic)
         \\  ZAIF_AI_DIR           Session directory (default: <cache>/zaif/ai)
         \\  ZAIF_CACHE_DIR        Cache root (default: ~/.cache/zaif)
+        \\  ZAIF_PANE_ID          Pane id of the host multiplexer (set by zeg)
+        \\  ZAIF_HOST_BIN         Host binary for the pane title (default: zeg)
         \\
         \\Session config: <ZAIF_AI_DIR>/<session>/config.json (model, provider,
         \\api_base, api_key_env, workdir, max_cost_usd, ...). transcript.json and
