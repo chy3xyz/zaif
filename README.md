@@ -155,8 +155,8 @@ session:
 
 Files are created owner-only (`0600`, directories `0700`). A session lock
 keeps two zaif processes off the same transcript; `--rm` deletes the whole
-session. Sessions started by the old zeg agent can be pointed at with
-`ZEG_AI_DIR`/`ZEG_CACHE_DIR`; the default new root is `~/.cache/zaif/ai`.
+session. The root is `~/.cache/zaif/ai`; set `ZAIF_AI_DIR` to an older
+zeg-agent session directory to keep working with those sessions.
 
 ## Safety
 

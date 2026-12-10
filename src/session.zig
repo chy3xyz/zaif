@@ -108,12 +108,6 @@ pub fn resolveBase(alloc: std.mem.Allocator) ![]const u8 {
         const s = std.mem.span(d);
         if (s.len > 0) return try alloc.dupe(u8, s);
     }
-    // A zaif session started from zeg before the split can keep pointing at
-    // its old directory through the zeg-era variable.
-    if (std.c.getenv("ZEG_AI_DIR")) |d| {
-        const s = std.mem.span(d);
-        if (s.len > 0) return try alloc.dupe(u8, s);
-    }
     if (defaultCacheDir(alloc)) |cache| {
         defer alloc.free(cache);
         return try std.fmt.allocPrint(alloc, "{s}/ai", .{cache});
@@ -310,10 +304,6 @@ pub fn removeSession(alloc: std.mem.Allocator, io: Io, name: []const u8) !bool {
 
 fn defaultCacheDir(alloc: std.mem.Allocator) ?[]const u8 {
     if (std.c.getenv("ZAIF_CACHE_DIR")) |dir| {
-        const s = std.mem.span(dir);
-        if (s.len > 0) return alloc.dupe(u8, s) catch null;
-    }
-    if (std.c.getenv("ZEG_CACHE_DIR")) |dir| {
         const s = std.mem.span(dir);
         if (s.len > 0) return alloc.dupe(u8, s) catch null;
     }

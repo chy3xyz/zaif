@@ -56,13 +56,13 @@ into every session config, which is how cost caps get measured.
 ## Live evaluation (`live.py`)
 
 ```sh
-DEEPSEEK_KEY=... ZEG_AI_LIVE=1 AI_MODEL=deepseek-chat \
+DEEPSEEK_KEY=... ZAIF_AI_LIVE=1 AI_MODEL=deepseek-chat \
 AI_API_BASE=https://api.deepseek.com/v1 python3 tools/ai-smoke/live.py
 ```
 
 Environment: `AI_MODEL`, `AI_API_BASE`, `AI_KEY_ENV` (name of the key
 variable), `AI_PROVIDER` (`openai-chat` by default, `anthropic` for the
-Messages API), `ZEG_BIN` to test another build.
+Messages API), `ZAIF_BIN` to test another build.
 
 The four tasks are graded by `live.py` itself - a failing test suite, a CSV
 aggregation with a decoy row, a script with a typo, and a cross-file rename -

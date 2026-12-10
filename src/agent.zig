@@ -134,9 +134,11 @@ fn meterTitle(buf: []u8, turn: u32, last_ctx: i64, cost: f64, cost_known: bool, 
     return std.fmt.bufPrint(buf, "{s}{d} {d:.1}k", .{ label, turn, kctx }) catch buf[0..0];
 }
 
-/// Push the meter title into this pane's frame title via IPC
-/// (`zeg action rename-pane --pane-id $ZEG_PANE_ID`) so AI progress is
-/// visible in the host terminal while the agent runs. No-op outside a pane.
+/// Push the meter title into this pane's frame title so AI progress is
+/// visible in the host terminal while the agent runs. An embedding host
+/// supplies `title_fn`; otherwise the pane id comes from `ZAIF_PANE_ID` and
+/// the title is handed to the host's `action rename-pane`. No-op outside a
+/// pane.
 fn pushPaneTitle(ctx: *Ctx, text: []const u8) void {
     if (ctx.title_fn) |f| {
         f(ctx.title_ctx, text);
@@ -145,7 +147,7 @@ fn pushPaneTitle(ctx: *Ctx, text: []const u8) void {
     const alloc = ctx.alloc;
     const io = ctx.io;
     _ = alloc;
-    const pane_env = std.c.getenv("ZAIF_PANE_ID") orelse std.c.getenv("ZEG_PANE_ID") orelse return;
+    const pane_env = std.c.getenv("ZAIF_PANE_ID") orelse return;
     const pane_id = std.mem.span(pane_env);
     if (pane_id.len == 0) return;
     var exe_buf: [std.fs.max_path_bytes]u8 = undefined;

@@ -87,7 +87,7 @@ are adopted after a sha256 comparison, keeping unsaved trailing turns.
 New sessions inherit the shared config at `<cache>/zaif/ai/config.json` when it
 exists, so a provider, model or key variable set once there applies to every
 later session; a session `config.json` overrides it field by field.
-Point `ZEG_AI_DIR` at a directory to keep that shared file next to your
+Point `ZAIF_AI_DIR` at a directory to keep that shared file next to your
 sessions.
 
 `zaif --list` prints one line per session with its model, turn count and
