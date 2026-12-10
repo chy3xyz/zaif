@@ -1,0 +1,73 @@
+# zaif — product vision
+
+> A terminal-native personal agent with a persistent persona and a
+> self-extending CLI.
+
+## The problem
+
+Coding agents are sold as chat windows that happen to run commands. People who
+live in a terminal want the opposite: an agent that lives where they work,
+remembers what it did, keeps a consistent personality, and grows the commands
+it can use instead of waiting for the next release.
+
+## Four pillars
+
+### 1. Terminal-native
+
+The terminal is the product surface, not a transport. One static Zig binary,
+no runtime, works locally, over SSH, inside a multiplexer pane and through a
+host's browser terminal. The REPL is a first-class mode: start it, work for an
+hour, stop it with Ctrl+C, come back to the same session.
+
+### 2. FreeHand-style loop
+
+One tool, an editable transcript, streaming, a meter. The model runs
+`bash -lc` in a workdir; the transcript is a file the model can compact and
+curate; every turn shows context size, tokens and cost; budgets stop a run
+before it spends more than you allowed. This is deliberately small: a person
+agent should be legible, not a swarm of hidden tools.
+
+### 3. Digital life and persona memory
+
+A session is an identity. The transcript, `meta.json`, `result.md` and the
+project's `AGENTS.md` accumulate across runs. The `instruction` config key
+is the persona hook today. The direction:
+
+- an explicit persona file (values, tone, standing instructions),
+- a long-term memory index the agent curates and retrieves from,
+- multiple persona facets (DID-style identities) that share one memory store
+  but keep distinct voices, for people who work in more than one mode,
+- a life log: what was done, for which project, with which outcome.
+
+Memory is plain files on disk, owner-only, because a person's agent should be
+inspectable and portable, not locked in a database.
+
+### 4. Self-extending CLI
+
+The agent should be able to grow its own command surface:
+
+- now: `extra_tools` advertises commands already on `PATH`; the `zedit`
+  prototype is a small command the agent can keep using,
+- next: an agent-authored command registry (install once, reuse in later
+  sessions) and zcli integration so the CLI evolves with the person,
+- later: safe capability boundaries so self-extension does not become
+  self-modification of the agent's own trust model.
+
+## What zaif is not
+
+- Not a chat app with a terminal theme. The transcript is operational memory.
+- Not a sandbox. The bash tool runs as the user; isolation is the container or
+  account you chose, and the docs say so.
+- Not a FreeHand clone. The interaction model is inspired by FreeHand; no code,
+  assets or branding are used.
+
+## Roadmap shape
+
+1. **0.1 (now)** — extracted agent core, standalone CLI, sessions, persona
+   instruction, budgets, smoke suite.
+2. **0.2** — persona file and memory index; `extra_tools` registry; better
+   host integration (zeg pane title/status, attach to a running session).
+3. **0.3** — multiple persona facets; self-installed commands; zcli bridge;
+   long-running life log.
+4. **1.0** — stable session format, migration tools, packaging (macOS/Linux
+   release artifacts), and a documented capability model.

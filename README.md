@@ -1,66 +1,64 @@
 # zaif
 
-A terminal-based personal AI agent, built in Zig.
+A terminal-native personal agent with a persistent persona and a
+self-extending CLI.
 
-zaif is the agent that used to live inside zeg as
-`zeg ai`, extracted into its own project. The model gets one bash tool, keeps
-an editable transcript, and every turn ends with a meter line showing context,
-tokens and cost. The design follows FreeHand's one-agent-one-transcript model;
-the implementation is original Zig and shares no code with FreeHand.
+zaif lives where you already work: a shell, an SSH session, a pane in a
+terminal multiplexer, or the browser terminal of a host like zeg. It is a
+person agent, not a chat box: one bash tool, a transcript it maintains itself,
+a memory that survives sessions, and a command surface that can grow while you
+use it.
 
-- **One binary, no runtime.** Zig 0.17, macOS and Linux, no Python/Node/UV.
-- **One tool.** `bash -lc` in the workdir. The transcript is the memory.
-- **Two providers.** OpenAI-compatible chat and the Anthropic Messages API,
-  streaming SSE with a buffered fallback.
-- **Budget aware.** `--max-cost`, per-turn meter, spend summary across sessions.
-- **Resumable.** Sessions, transcript compaction, project instructions
-  (`AGENTS.md`), image inputs, and a REPL that survives Ctrl+C.
+- **Terminal-native.** One Zig binary, no runtime. macOS and Linux, local or
+  over SSH; works inside a pane and from a phone browser when the host provides
+  one. The terminal is the UI, not a fallback.
+- **FreeHand-style loop.** One tool (`bash -lc` in the workdir), an editable
+  transcript, streaming SSE, a per-turn meter (context, tokens, cost), budgets,
+  and sessions you can stop and continue. OpenAI-compatible and Anthropic
+  providers.
+- **Digital life and persona memory.** A session is a continuous identity, not
+  a chat log: the transcript, `meta.json`, `result.md` and the project's
+  `AGENTS.md` are memory files the model can read and curate. A persona
+  instruction can be set per session; multiple persona facets sharing one
+  memory store are on the roadmap.
+- **Self-extending CLI.** `extra_tools` advertises commands already on
+  `PATH`; the `zedit` prototype shows a small command the agent can keep
+  using; the roadmap is an agent that grows its own command surface (in the
+  spirit of zcli) instead of waiting for a release.
 
-## Relationship to zeg
+## Status
 
-zaif was extracted from zeg's `src/ai/` and kept the agent behaviour. It runs
-standalone and does not need zeg, a session socket, or a terminal multiplexer.
-If `zaif` is on PATH, zeg's `zeg ai` command launches it with the same
-arguments and forwards the exit status; `Ctrl+a` in a zeg session opens a
-zaif REPL pane. The optional `ZAIF_PANE_ID`/`ZEG_PANE_ID` hook still updates a
-zeg pane title through `zeg action`.
+zaif is young (0.1.0). The agent loop is mature enough for daily coding tasks;
+the persona and self-extension parts are the direction of travel, not finished
+products.
 
-## Requirements
-
-- Zig 0.17.x
-- macOS (arm64/x86_64) or Linux (glibc/musl)
-- An API key for an OpenAI-compatible endpoint (`OPENAI_API_KEY`, default) or
-  Anthropic (`ANTHROPIC_API_KEY`, set `"provider": "anthropic"` in a session
-  config)
+| Pillar | Now | Next |
+| --- | --- | --- |
+| Terminal | one static binary, REPL + one-shot, SSH-friendly | host integration beyond zeg (panes, attach, mobile web) |
+| FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
+| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session instruction | explicit persona file, long-term memory index, several facets (DID-style identities) sharing one store |
+| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype | agent-authored commands, zcli integration, tool registry |
 
 ## Install
 
-```sh
+`@sh
 git clone https://github.com/chy3xyz/zaif.git
 cd zaif
 zig build -Doptimize=ReleaseSafe
 install -m755 zig-out/bin/zaif ~/.local/bin/zaif
-```
-
-`make install` uses `zig build --prefix ~/.local`. There is no package manager
-formula yet; release archives will appear on the repository page.
-
-## Build
-
-`@sh
-zig build                 # -> zig-out/bin/zaif
-zig build test            # unit tests
-make smoke                # offline smoke suite (fake provider, no key)
 `@
+
+`make install` uses `zig build --prefix ~/.local`. There is no package
+manager formula yet; release archives will appear on the repository page.
 
 ## Quick start
 
 `@sh
 export OPENAI_API_KEY=sk-...
-zaif -p "fix the failing test in src/"
-zaif                      # interactive REPL
-zaif --list               # sessions
-zaif --stats              # spend across sessions
+zaif -p "fix the failing test in src/"   # one-shot task
+zaif                                     # interactive REPL (persona session)
+zaif --list                              # sessions
+zaif --stats                             # spend across sessions
 `@
 
 ## Commands
@@ -69,7 +67,7 @@ zaif --stats              # spend across sessions
 | --- | --- |
 | `zaif -p "TASK"` | Run one task, then exit |
 | `zaif` | Interactive REPL (no `-p`) |
-| `zaif --session NAME` | Use a named session (default `default`) |
+| `zaif --session NAME` | Use a named session/persona (default `default`) |
 | `zaif --model M` / `--workdir DIR` | Per-run overrides |
 | `zaif --max-cost USD` | Stop before the next request once spent |
 | `zaif -i FILE` | Attach an image to the prompt (repeatable) |
@@ -78,27 +76,40 @@ zaif --stats              # spend across sessions
 | `zaif --stats [--json]` | Spend and token totals |
 | `zaif --rm NAME` | Delete a session |
 
-Run `zaif --help` for the same list, and see
-[docs/guide.md](docs/guide.md) for the full behaviour reference: transcript
-format, config keys, budgets, compaction, loop guard, images and the meter.
+## Terminal host: zeg
 
-## Sessions and files
+zaif started life inside [zeg](https://github.com/chy3xyz/zeg), a terminal
+multiplexer, and still fits it: with `zaif` on `PATH`, `zeg ai` launches
+it with the same arguments and `Ctrl+a` opens a zaif REPL pane. Nothing in
+zaif requires zeg; any terminal works.
 
-Sessions live under `ZAIF_AI_DIR` or `<cache>/zaif/ai` (cache root
-`~/.cache/zaif`, overridable with `ZAIF_CACHE_DIR`), one directory per
-session:
+## Persona and memory
 
-`@
-<root>/<session>/config.json     the session config (see below)
-<root>/<session>/transcript.json the model's transcript (editable by the model)
-<root>/<session>/meta.json       turn/spend counters
-<root>/<session>/state/          compaction state, locks, trimmed copies
-<root>/<session>/result.md       per-run result and changed-file summary
-<root>/config.json               shared config inherited by new sessions
-`@
+Current mechanics:
 
-Files are created owner-only (`0600`, directories `0700`). A session lock keeps
-two zaif processes off the same transcript; `--rm` deletes the whole session.
+- `transcript.json` is the model's working memory, editable by the model for
+  compacting and recall; `last-good.json` keeps a known-good copy.
+- `meta.json` tracks turns, tokens and spend; `result.md` records the outcome
+  of a run and the files it changed.
+- `instruction` in `config.json` is appended to the system prompt; that is
+  the persona hook today. `AGENTS.md` (project file) is loaded from the
+  workdir upwards and can carry project-level identity and rules.
+- Session names are identities: `zaif --session work` and
+  `zaif --session home` keep separate transcripts, budgets and personas.
+
+Roadmap: an explicit persona file, a long-term memory index the agent curates,
+and multiple persona facets (DID-style identities) sharing one memory store.
+
+## Self-extending CLI
+
+- `extra_tools` lists commands to advertise to the model when they are on
+  `PATH`, so the agent can use tools you install without a zaif release.
+- `tool_profile` controls how aggressively tools are described.
+- `tools/ai-tools/zedit.py` is a prototype companion command (exact text
+  replacement without dumping whole files through the model) that the agent
+  can call like any other command.
+- Planned: an agent-authored command registry and integration with zcli, so the
+  CLI grows as the person uses it.
 
 ## Configuration
 
@@ -117,17 +128,40 @@ A session's `config.json` (all keys optional):
   "project_file": "AGENTS.md",
   "repeat_guard": 5,
   "compact_over_tokens": 0,
-  "image_max_pixels": 2500000
+  "image_max_pixels": 2500000,
+  "instruction": ""
 }
 `@
 
 The shared `<root>/config.json` is inherited by sessions that do not override
 it. Unknown keys are ignored; out-of-range integers are dropped with a warning.
+[docs/guide.md](docs/guide.md) is the full reference: transcript format,
+budgets, compaction, loop guard, images, providers and the meter.
+
+## Sessions and files
+
+Sessions live under `ZAIF_AI_DIR` or `<cache>/zaif/ai` (cache root
+`~/.cache/zaif`, overridable with `ZAIF_CACHE_DIR`), one directory per
+session:
+
+`@
+<root>/<session>/config.json     the session config (and persona instruction)
+<root>/<session>/transcript.json the model's transcript (editable by the model)
+<root>/<session>/meta.json       turn/spend counters
+<root>/<session>/state/          compaction state, locks, trimmed copies
+<root>/<session>/result.md       per-run result and changed-file summary
+<root>/config.json               shared config inherited by new sessions
+`@
+
+Files are created owner-only (`0600`, directories `0700`). A session lock
+keeps two zaif processes off the same transcript; `--rm` deletes the whole
+session. Sessions started by the old zeg agent can be pointed at with
+`ZEG_AI_DIR`/`ZEG_CACHE_DIR`; the default new root is `~/.cache/zaif/ai`.
 
 ## Safety
 
 zaif runs commands as your user with no sandbox and no confirmation prompt.
-`AGENTS.md` from the project (and its parents) reaches the system prompt; the
+`AGENTS.md` and the persona instruction reach the system prompt; the
 transcript stores command output, including anything secret a command printed.
 Read [docs/guide.md](docs/guide.md) before pointing it at code you do not
 trust, and use a container or a separate account for untrusted work.
@@ -142,9 +176,9 @@ trust, and use a container or a separate account for untrusted work.
 - `tools/ai-smoke/live.py`: optional live-model evaluation
   (`ZAIF_AI_LIVE=1`, spends real tokens).
 
-## License and provenance
+## Credits and license
 
-MIT, see [LICENSE](LICENSE). zaif started as `src/ai/` in zeg (same MIT
-license, same copyright holder); the extraction changed product names, default
-data paths and CLI plumbing only. No third-party code is bundled in this
-repository beyond the standard Zig toolchain.
+MIT, see [LICENSE](LICENSE). Copyright (c) 2026 chy3xyz. The agent core was
+extracted from [zeg](https://github.com/chy3xyz/zeg) (MIT, Copyright (c) 2026
+huahl) with the product naming and paths changed; see [CREDITS.md](CREDITS.md)
+for the full thank-you list and design references.

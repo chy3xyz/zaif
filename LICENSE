@@ -1,6 +1,10 @@
 MIT License
 
-Copyright (c) 2026 huahl
+Copyright (c) 2026 chy3xyz
+
+The zaif agent was extracted from the zeg project
+(https://github.com/chy3xyz/zeg), Copyright (c) 2026 huahl, also under the MIT
+License. Those portions remain subject to the same terms; see CREDITS.md.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

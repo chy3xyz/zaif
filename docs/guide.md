@@ -1,9 +1,9 @@
-# zaif — a terminal-based personal AI agent
+# zaif guide — a terminal-native personal agent
 
-`zaif` is a terminal-based personal agent. It follows FreeHand's design: the
-model gets one bash tool, keeps its own transcript (`transcript.json`, editable
-by the model itself for compacting/recall), and every turn ends with a meter
-line showing context size, token totals and cost.
+`zaif` is a terminal-native personal agent: one bash tool, a transcript it
+curates, a persona that persists across sessions, and a CLI surface that can
+grow. This page is the reference for the current 0.1 behaviour; the product
+direction is in [vision.md](vision.md).
 
 ## Quick start
 
@@ -129,6 +129,38 @@ result carries a one-line harness note pointing at the
 exact-replace command (only when one is installed), so a model that is already
 struggling hears about the tool and a run that is going well never does.
 `"escalate": false` turns that off.
+
+## Persona and memory
+
+- `instruction` in `config.json` is appended to the system prompt. This is
+  the persona hook today: tone, standing rules, what the agent should remember
+  to do.
+- `AGENTS.md` is looked up from the workdir upwards (`project_file`); it is
+  project-scoped memory and rules. `--no-project` skips it for one run.
+- Sessions are identities. `zaif --session work` and `zaif --session home`
+  keep separate transcripts, budgets, result files and persona instructions.
+- `transcript.json` is working memory (the model may compact or edit it),
+  `last-good.json` is the last copy that parsed, `meta.json` tracks turns
+  and spend, and `result.md` records what a run did and which files it
+  changed.
+
+Planned: an explicit persona file, a long-term memory index the agent curates,
+and multiple persona facets (DID-style identities) sharing one memory store.
+Memory stays plain files under the session directory, readable and portable.
+
+## Self-extending CLI
+
+- `extra_tools` advertises commands to the model when they are on `PATH`
+  (format: `name=one line description`), so a tool you install is usable
+  without a new zaif release.
+- `tool_profile` controls how aggressively those tools are described
+  (`auto`, `off`, `minimal`, `full`).
+- The `zedit` prototype in `tools/ai-tools/` is a small companion command
+  the agent can call through bash: exact text replacement without dumping
+  whole files through the model.
+
+Planned: an agent-authored command registry (install once, reuse in later
+sessions) and a zcli bridge, so the CLI grows with the person using it.
 
 ## Config reference
 
