@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const agent = @import("agent.zig");
+const web = @import("web/cli.zig");
 
 const version = "0.1.0";
 
@@ -21,6 +22,21 @@ const Args = struct {
     json: bool = false,
     help: bool = false,
     images: std.ArrayListUnmanaged([]const u8) = .empty,
+
+    // "zaif web ...": the browser gateway.
+    web: bool = false,
+    web_serve: bool = false,
+    web_stop: bool = false,
+    web_status: bool = false,
+    web_up: bool = false,
+    web_down: bool = false,
+    web_read_only: bool = false,
+    web_ip: ?[]const u8 = null,
+    web_port: ?u16 = null,
+    web_public_url: ?[]const u8 = null,
+    web_base_path: ?[]const u8 = null,
+    web_max_connections: ?u32 = null,
+    web_terminal_cmd: ?[]const u8 = null,
 };
 
 pub fn main(minimal: std.process.Init.Minimal) !void {
@@ -59,6 +75,45 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             args.stats = true;
         } else if (std.mem.eql(u8, arg, "--json")) {
             args.json = true;
+        } else if (std.mem.eql(u8, arg, "web")) {
+            args.web = true;
+        } else if (std.mem.eql(u8, arg, "--serve")) {
+            args.web = true;
+            args.web_serve = true;
+        } else if (std.mem.eql(u8, arg, "--stop")) {
+            args.web = true;
+            args.web_stop = true;
+        } else if (std.mem.eql(u8, arg, "--status")) {
+            args.web = true;
+            args.web_status = true;
+        } else if (std.mem.eql(u8, arg, "--up")) {
+            args.web = true;
+            args.web_up = true;
+        } else if (std.mem.eql(u8, arg, "--down")) {
+            args.web = true;
+            args.web_down = true;
+        } else if (std.mem.eql(u8, arg, "--read-only")) {
+            args.web_read_only = true;
+        } else if (std.mem.eql(u8, arg, "--ip")) {
+            args.web_ip = args_iter.next() orelse return missingValue("--ip");
+        } else if (std.mem.eql(u8, arg, "--port")) {
+            const v = args_iter.next() orelse return missingValue("--port");
+            args.web_port = web.parsePort(v) orelse {
+                std.debug.print("zaif: --port needs a number from 1 to 65535 (got '{s}')\n", .{v});
+                std.process.exit(2);
+            };
+        } else if (std.mem.eql(u8, arg, "--public-url")) {
+            args.web_public_url = args_iter.next() orelse return missingValue("--public-url");
+        } else if (std.mem.eql(u8, arg, "--base-path")) {
+            args.web_base_path = args_iter.next() orelse return missingValue("--base-path");
+        } else if (std.mem.eql(u8, arg, "--terminal-cmd")) {
+            args.web_terminal_cmd = args_iter.next() orelse return missingValue("--terminal-cmd");
+        } else if (std.mem.eql(u8, arg, "--max-connections")) {
+            const v = args_iter.next() orelse return missingValue("--max-connections");
+            args.web_max_connections = std.fmt.parseInt(u32, v, 10) catch {
+                std.debug.print("zaif: --max-connections needs a number (got '{s}')\n", .{v});
+                std.process.exit(2);
+            };
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             args.help = true;
         } else if (std.mem.eql(u8, arg, "-V") or std.mem.eql(u8, arg, "--version")) {
@@ -79,6 +134,42 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
     const io = threaded.io();
+
+    if (args.web) {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+
+        // Only --status needs the session list; the others work on the name
+        // given with --session.
+        var names: std.ArrayList([]const u8) = .empty;
+        if (!args.web_serve and !args.web_stop and !args.web_up and !args.web_down) {
+            const sessions = agent.listSessionInfos(arena.allocator(), io) catch |err| {
+                std.debug.print("zaif: cannot list sessions: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
+            for (sessions) |s| names.append(arena.allocator(), s.name) catch return error.OutOfMemory;
+        }
+
+        web.run(alloc, io, .{
+            .serve = args.web_serve,
+            .stop = args.web_stop,
+            .status = args.web_status,
+            .up = args.web_up,
+            .down = args.web_down,
+            .read_only = args.web_read_only,
+            .ip = args.web_ip orelse "127.0.0.1",
+            .port = args.web_port orelse 2010,
+            .public_url = args.web_public_url,
+            .base_path = args.web_base_path orelse "",
+            .max_connections = args.web_max_connections orelse 0,
+            .terminal_cmd = args.web_terminal_cmd,
+            .session = args.session,
+        }, names.items) catch |err| {
+            std.debug.print("zaif web: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        return;
+    }
 
     if (args.stats) {
         var arena = std.heap.ArenaAllocator.init(alloc);
@@ -153,6 +244,21 @@ fn printHelp() void {
         \\  zaif --list [--json]         sessions
         \\  zaif --stats [--json]        spend across sessions
         \\  zaif --rm NAME               delete a session
+        \\  zaif web --status            browser gateway and per session access
+        \\
+        \\WEB (zaif web):
+        \\      --serve            run the browser gateway (foreground)
+        \\      --stop             stop the recorded gateway
+        \\      --status           gateway address, channels, attached browsers
+        \\      --up [--read-only] enable the web channel of --session NAME
+        \\      --down             disable it
+        \\      --ip IP            bind address (default: 127.0.0.1)
+        \\      --port N           port (default: 2010)
+        \\      --public-url URL   address to advertise in --status
+        \\      --base-path P     serve under a path prefix, e.g. /zaif
+        \\      --max-connections N  cap simultaneously open browsers (0 = no cap)
+        \\      --terminal-cmd CMD  command run in the browser terminal
+        \\                          (default: zaif --session NAME; split on spaces)
         \\
         \\OPTIONS:
         \\  -p, --prompt TASK     The task; starts or continues a session

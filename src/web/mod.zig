@@ -11,6 +11,13 @@
 //!   listener.zig  accept loop, per-connection threads, header deadline
 //!   assets.zig    the embedded page and xterm.js
 //!   bridge.zig    WebSocket frame reader/writer
+//!   protocol.zig  the messages the page sends
+//!   pty.zig       a pseudo terminal with a child process in it
+//!   utf8.zig      terminal bytes -> text a JSON string can carry
+//!   paths.zig     where the gateway keeps its files
+//!   gateway.zig   the HTTP surface and the WebSocket terminal
+//!   serve.zig     process level: run a gateway, read its state, tokens
+//!   cli.zig       "zaif web": --serve / --stop / --status / --up / --down
 
 const std = @import("std");
 
@@ -21,6 +28,13 @@ pub const store = @import("store.zig");
 pub const listener = @import("listener.zig");
 pub const assets = @import("assets.zig");
 pub const bridge = @import("bridge.zig");
+pub const protocol = @import("protocol.zig");
+pub const pty = @import("pty.zig");
+pub const utf8 = @import("utf8.zig");
+pub const paths = @import("paths.zig");
+pub const gateway = @import("gateway.zig");
+pub const serve = @import("serve.zig");
+pub const cli = @import("cli.zig");
 
 // Force test block inclusion from every module (Zig only collects the test
 // blocks of a root file and the files it reaches from one).
@@ -32,4 +46,11 @@ comptime {
     _ = @import("listener.zig");
     _ = @import("assets.zig");
     _ = @import("bridge.zig");
+    _ = @import("protocol.zig");
+    _ = @import("pty.zig");
+    _ = @import("utf8.zig");
+    _ = @import("paths.zig");
+    _ = @import("gateway.zig");
+    _ = @import("serve.zig");
+    _ = @import("cli.zig");
 }

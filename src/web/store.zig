@@ -94,7 +94,7 @@ pub fn statePath(alloc: std.mem.Allocator, cache_dir: []const u8) ![]u8 {
 
 /// Session names become file names under the token directory, so anything
 /// that could escape it (a separator, a parent reference, a NUL) is refused.
-fn isValidSessionName(session: []const u8) bool {
+pub fn isValidSessionName(session: []const u8) bool {
     if (session.len == 0 or session.len > 128) return false;
     if (std.mem.eql(u8, session, ".") or std.mem.eql(u8, session, "..")) return false;
     for (session) |c| {

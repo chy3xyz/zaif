@@ -23,6 +23,7 @@ testing kept regressing:
   bad-numbers  absurd tool indexes and negative usage counts are neutralised
   session-perms  session files are owner-only; a lock that cannot be opened is not ignored
   big-output  a megabyte-sized command output is trimmed without reading it whole
+  web        the browser gateway: page, assets, token gating, a terminal over a WebSocket
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [case ...]
 """
@@ -35,6 +36,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import web_client
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -1134,6 +1137,109 @@ def case_big_output(root):
     return env
 
 
+def case_web(root):
+    """The browser gateway, driven without a browser.
+
+    The terminal command is /bin/cat: what the client types has to come back
+    as render frames, which is the whole path (WebSocket -> PTY -> program ->
+    render) without depending on a model or a key.
+    """
+    print("web")
+    cache = os.path.join(root, "web-cache")
+    os.makedirs(cache, exist_ok=True)
+    env = dict(os.environ)
+    env["ZAIF_CACHE_DIR"] = cache
+    env["ZAIF_AI_DIR"] = os.path.join(cache, "ai")
+
+    def cli(*args, timeout=30):
+        return subprocess.run([ZAIF, "web", *args], env=env, capture_output=True,
+                              text=True, timeout=timeout)
+
+    up = cli("--session", "demo", "--up")
+    check("--up enables the web channel", up.returncode == 0 and "on the web" in up.stdout,
+          up.stdout + up.stderr)
+
+    watch = cli("--session", "watch", "--up", "--read-only")
+    check("--up --read-only marks the token", watch.returncode == 0 and "read-only" in watch.stdout,
+          watch.stdout + watch.stderr)
+
+    port = web_client.free_port()
+    gw = subprocess.Popen([ZAIF, "web", "--serve", "--port", str(port), "--terminal-cmd", "/bin/cat"],
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        up_ok = web_client.wait_for(lambda: web_client.http_get(port, "/health")[0] == 200, 10)
+        check("the gateway answers /health", up_ok)
+        if not up_ok:
+            return
+
+        status, body = web_client.http_get(port, "/")
+        check("the page is served", status == 200 and "<html" in body.lower(), status)
+        status, body = web_client.http_get(port, "/assets/xterm.mjs")
+        check("the xterm asset is served", status == 200 and len(body) > 1000, status)
+        status, body = web_client.http_get(port, "/sessions")
+        check("/sessions lists the enabled sessions",
+              status == 200 and "demo" in body and "watch" in body, body)
+        status, _ = web_client.http_get(port, "/nope")
+        check("an unknown path is a 404", status == 404, status)
+
+        token = web_client.token_for(cache, "demo")
+        status, body = web_client.http_get(port, "/preflight?session=demo&token=" + token)
+        check("preflight accepts the token", status == 200 and '"ok":true' in body, body)
+        status, body = web_client.http_get(port, "/preflight?session=demo&token=wrong")
+        check("preflight refuses a wrong token", status == 200 and "bad_token" in body, body)
+        status, body = web_client.http_get(port, "/preflight?session=missing")
+        check("preflight reports a session without a channel",
+              status == 200 and "channel_off" in body, body)
+
+        refused = web_client.upgrade_status(port, "/ws/demo?token=wrong")
+        check("an upgrade with a wrong token is refused", " 401" in refused, refused)
+
+        ws = web_client.WsClient(port, "/ws/demo?token=" + token)
+        ws.send({"attach_client": {"cli_assets": {"terminal_window_size": {"cols": 80, "rows": 24}},
+                                   "is_web_client": True}})
+        ws.send({"action": {"action": {"write": {"bytes": "WEB_MARKER\n"}}}})
+        text = ws.read_until("WEB_MARKER", 10)
+        check("what the browser types reaches the terminal and comes back",
+              "WEB_MARKER" in text, text[-200:])
+
+        status_out = cli("--status").stdout
+        check("--status reports the attached browser", "attached: 1 browser" in status_out, status_out)
+
+        ws.send({"terminal_resize": {"new_size": {"cols": 100, "rows": 30}}})
+        ws.close()
+
+        # A read-only token attaches and is told so, but its input never
+        # reaches the terminal: cat echoes nothing because it gets nothing.
+        ro_token = web_client.token_for(cache, "watch")
+        ro = web_client.WsClient(port, "/ws/watch?token=" + ro_token)
+        notice = ro.read_text(2.0)
+        check("a read-only token is told it is read-only", '"read_only":true' in notice, notice[:200])
+        ro.send({"attach_client": {"cli_assets": {"terminal_window_size": {"cols": 80, "rows": 24}}}})
+        ro.send({"action": {"action": {"write": {"bytes": "NOPE\n"}}}})
+        after = ro.read_text(1.5)
+        check("input from a read-only token never reaches the terminal", "NOPE" not in after, after[:200])
+        ro.close()
+
+        down = cli("--session", "watch", "--down")
+        check("--down disables the channel", down.returncode == 0 and "off the web" in down.stdout,
+              down.stdout + down.stderr)
+        status, body = web_client.http_get(port, "/preflight?session=watch&token=" + ro_token)
+        check("preflight reports the channel as off", status == 200 and "channel_off" in body, body)
+    finally:
+        cli("--stop")
+        try:
+            gw.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            gw.kill()
+            gw.wait(timeout=5)
+        out = (gw.stdout.read() if gw.stdout else "") + (gw.stderr.read() if gw.stderr else "")
+        check("the gateway exits cleanly on --stop", gw.returncode == 0, out[-300:])
+
+    status_out = cli("--status").stdout
+    check("--status says the gateway is gone", "(not reachable)" in status_out, status_out)
+    return None
+
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -1162,6 +1268,7 @@ CASES = {
     "bad-numbers": case_bad_numbers,
     "session-perms": case_session_perms,
     "big-output": case_big_output,
+    "web": case_web,
 }
 
 
