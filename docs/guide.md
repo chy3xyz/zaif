@@ -159,8 +159,17 @@ Memory stays plain files under the session directory, readable and portable.
   the agent can call through bash: exact text replacement without dumping
   whole files through the model.
 
-Planned: an agent-authored command registry (install once, reuse in later
-sessions) and a zcli bridge, so the CLI grows with the person using it.
+- **autocli** is how the agent writes its own commands. When it is on `PATH`,
+  zaif adds one paragraph to the prompt: `autocli list` shows the bundled
+  commands, `autocli <site> <command> [args] --format json --limit N` returns
+  structured data in a single call, and a command of the agent's own is a YAML
+  adapter in `~/.autocli/adapters/<site>/<command>.yaml`. Writing it once and
+  calling it afterwards is what saves tokens: no curl plus parsing, and nothing
+  re-derived in a later session. autocli is a separate MIT project
+  (https://github.com/chy3xyz/autocli); zaif does not bundle it.
+
+Planned: zaif lists the adapters you already wrote, so the model does not have
+to ask for them; and a zcli bridge.
 
 ## Config reference
 

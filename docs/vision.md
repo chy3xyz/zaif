@@ -47,9 +47,11 @@ inspectable and portable, not locked in a database.
 The agent should be able to grow its own command surface:
 
 - now: `extra_tools` advertises commands already on `PATH`; the `zedit`
-  prototype is a small command the agent can keep using,
-- next: an agent-authored command registry (install once, reuse in later
-  sessions) and zcli integration so the CLI evolves with the person,
+  prototype is a small command the agent can keep using; and with
+  [autocli](https://github.com/chy3xyz/autocli) on `PATH` the agent writes a command
+  as a YAML adapter once and every later session can call it,
+- next: zaif lists the adapters the agent already wrote, so no call is needed
+  to discover them; a zcli bridge,
 - later: safe capability boundaries so self-extension does not become
   self-modification of the agent's own trust model.
 

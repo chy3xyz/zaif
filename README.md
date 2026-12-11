@@ -132,8 +132,16 @@ and multiple persona facets (DID-style identities) sharing one memory store.
 - `tools/ai-tools/zedit.py` is a prototype companion command (exact text
   replacement without dumping whole files through the model) that the agent
   can call like any other command.
-- Planned: an agent-authored command registry and integration with zcli, so the
-  CLI grows as the person uses it.
+- **Agent-authored commands with [autocli](https://github.com/chy3xyz/autocli).**
+  When `autocli` is on `PATH`, zaif adds one short paragraph to the prompt:
+  `autocli list`, then `autocli <site> <command> [args] --format json --limit N`
+  for structured data in one call, and `~/.autocli/adapters/<site>/<command>.yaml`
+  for a command the agent writes itself. A command written once is a command in
+  every later session, which is where the tokens are saved: no curl plus
+  parsing, no re-deriving the same fetch. Install it with
+  `install -m755 <autocli>/zig-out/bin/autocli ~/.local/bin/autocli` (Zig 0.17.1).
+- Planned: zaif lists the adapters you already wrote, so the model does not have
+  to ask for them; and a zcli bridge.
 
 ## Configuration
 

@@ -29,6 +29,18 @@ The browser terminal embeds [xterm.js](https://github.com/xtermjs/xterm.js)
 License. The files are vendored unmodified; see `THIRD_PARTY_NOTICES.md` and
 `LICENSES/MIT-xterm.txt`.
 
+## autocli
+
+[autocli](https://github.com/chy3xyz/autocli) turns a site into a command: a
+declarative YAML adapter per command, a few hundred bundled ones, and a place
+for the agent to keep its own (`~/.autocli/adapters/`). It is how zaif's agent
+writes a command once and reuses it, instead of spending tokens on curl plus
+parsing every time. zaif does not bundle it: when the binary is on `PATH` the
+prompt tells the model how to use it, and nothing else changes.
+
+- Copyright (c) 2026 AutoCLI contributors
+- MIT License
+
 ## FreeHand
 
 The design follows FreeHand's one-agent-one-transcript model: one tool, a
