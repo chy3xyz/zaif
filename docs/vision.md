@@ -15,9 +15,9 @@ it can use instead of waiting for the next release.
 ### 1. Terminal-native
 
 The terminal is the product surface, not a transport. One static Zig binary,
-no runtime, works locally, over SSH, inside a multiplexer pane and through a
-host's browser terminal. The REPL is a first-class mode: start it, work for an
-hour, stop it with Ctrl+C, come back to the same session.
+no runtime, works locally, over SSH, inside a multiplexer pane and through its
+own browser terminal (`zaif web`). The REPL is a first-class mode: start it,
+work for an hour, stop it with Ctrl+C, come back to the same session.
 
 ### 2. FreeHand-style loop
 
@@ -63,11 +63,15 @@ The agent should be able to grow its own command surface:
 
 ## Roadmap shape
 
-1. **0.1 (now)** — extracted agent core, standalone CLI, sessions, persona
+1. **0.1 (shipped)** — extracted agent core, standalone CLI, sessions, persona
    instruction, budgets, smoke suite.
-2. **0.2** — persona file and memory index; `extra_tools` registry; better
-   host integration (zeg pane title/status, attach to a running session).
-3. **0.3** — multiple persona facets; self-installed commands; zcli bridge;
-   long-running life log.
+2. **0.2 (shipped)** — host integration: the meter title goes to the host
+   pane, and `zaif web` serves the browser terminal (one PTY per session,
+   shared by every browser on it, token and read-only channels). Still open
+   from the original 0.2 plan: the persona file, the memory index and the
+   `extra_tools` registry.
+3. **0.3** — persona file and memory index; multiple persona facets;
+   self-installed commands; attach to a running agent from the CLI; zcli
+   bridge; long-running life log.
 4. **1.0** — stable session format, migration tools, packaging (macOS/Linux
    release artifacts), and a documented capability model.

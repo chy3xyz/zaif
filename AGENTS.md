@@ -1,0 +1,75 @@
+# AGENTS.md
+
+Instructions for anyone (human or AI) changing this repository. It is short on
+purpose: the code and `docs/guide.md` explain how zaif works, this file
+explains how to change it without breaking what is already there.
+
+## Ground rules
+
+- Zig **0.17.x** (`minimum_zig_version` in `build.zig.zon`). macOS and Linux.
+- Build: `make build` (or `zig build`). Unit tests: `make test`. The full
+  gate is **`make ci`** — formatting, unit tests and the offline smoke suite
+  against a fake provider. Run it before saying a change is done.
+- `make live` spends real tokens; it is a manual check, never part of CI.
+- The tree is `zig fmt` clean. Format the files you touch; a formatting-only
+  change should be its own commit.
+- One topic per commit, imperative subject, and say in the body what changed,
+  why, and how it was tested (the commands you ran).
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `src/agent.zig` and the modules it imports | the agent core: turn loop, bash tool, transcript, providers, meter |
+| `src/main.zig` | the CLI: argument parsing and the `zaif web` entry point |
+| `src/web/` | the browser gateway: HTTP, WebSocket, tokens, the page and xterm.js, the shared PTY |
+| `tools/ai-smoke/` | the offline smoke suite (`run.py`) and the fake provider |
+| `docs/` | guide, web gateway, product vision |
+| `packaging/` | nginx, systemd and launchd templates for the gateway |
+
+## Tests: make sure they actually run
+
+Zig only collects `test` blocks from a test target's root file and from files
+reachable through a `test` block. A unit test in an imported file that is not
+registered **does not run and does not even compile**. Register it here:
+
+| Module | Where to register |
+| --- | --- |
+| `src/*.zig` (agent core) | the `test { _ = @import("..."); }` block at the end of `src/agent.zig` |
+| `src/web/*.zig` | the `comptime { _ = @import("..."); }` block in `src/web/mod.zig` |
+| a stand-alone module | add a test root in `build.zig` (`b.addTest` with its own module) |
+
+Verify by breaking the assertion: change an expected value, run `zig build
+test`, confirm the new test fails, then restore it. A test that has never
+failed has never run.
+
+Behaviour that needs the real binary belongs in `tools/ai-smoke/run.py` (it
+runs against a scripted provider, with no network and no key). Add the case to
+`CASES` and to the list at the top of the file.
+
+## Coding rules
+
+1. **Validate at the boundary.** Terminal bytes, page messages, HTTP requests,
+   tokens and session names are untrusted: clamp sizes, reject names that could
+   escape a directory, and never `@panic` or `unreachable` on input that came
+   from a browser, a model or a file.
+2. **Errors that write user data are propagated** (transcript, config, session
+   metadata, token files). Cleanup paths may ignore an error when a comment
+   says why.
+3. **Secrets are files with 0600 in a 0700 directory** (tokens under
+   `<cache>/zaif/web/tokens/`). Never log a token, an API key or file contents
+   that may hold secrets.
+4. **Threads and locks.** In `src/web/terminal.zig` the order is hub ->
+   terminal -> pty / subscriber write, a terminal is only torn down by the
+   thread that removes it from the hub while holding the hub lock, and a stream
+   has one writer at a time (its `write_mutex`). In `src/web/pty.zig` nothing
+   may allocate after `forkpty`: build the path, argv and environment in the
+   parent and `execve` in the child.
+5. **No new third-party dependency** without a decision. Anything bundled is
+   listed in `THIRD_PARTY_NOTICES.md` with its text under `LICENSES/`.
+6. **English** comments and user-facing strings.
+
+## What zaif is not
+
+Not a sandbox: the bash tool runs as the user. Do not claim otherwise in docs
+or in a release note.
