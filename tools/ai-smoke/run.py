@@ -25,6 +25,7 @@ testing kept regressing:
   big-output  a megabyte-sized command output is trimmed without reading it whole
   web        the browser gateway: page, assets, token gating, a terminal over a WebSocket
   repl-new   a session that has never run opens the REPL instead of refusing
+  autocli    the prompt teaches autocli only when it is installed
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [case ...]
 """
@@ -1291,6 +1292,52 @@ def case_repl_new(root):
     return None
 
 
+def case_autocli(root):
+    """The prompt mentions autocli when it is installed, and not otherwise.
+
+    The note is paid for on every request, so it must not appear on a machine
+    that does not have the command.
+    """
+    print("autocli")
+    # Nothing in the paths may contain the word: the workdir reaches the prompt.
+    env = Env(root, "ac")
+    work = os.path.join(root, "work-ac")
+    os.makedirs(work, exist_ok=True)
+    bindir = os.path.join(root, "bin-ac")
+    os.makedirs(bindir, exist_ok=True)
+    stub = os.path.join(bindir, "autocli")
+    with open(stub, "w") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(stub, 0o755)
+
+    _, port, log = start_server(root, "ac", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+
+    def body():
+        reqs = requests_of(log)
+        return json.dumps(reqs[-1]["body"]) if reqs else ""
+
+    # A PATH without autocli: nothing about it may reach the model.
+    bare = env.env()
+    bare["PATH"] = "/usr/bin:/bin"
+    proc = subprocess.run([ZAIF, "-p", "Say hello.", "--session", env.session, "--workdir", work],
+                          env=bare, cwd=work, capture_output=True, text=True, timeout=90)
+    check("exit 0 without autocli", proc.returncode == 0, proc.stderr[-300:])
+    check("no autocli note when it is not installed",
+          "autocli turns a site into a command" not in body(), body()[-300:])
+
+    # With it on PATH the note is in the system prompt.
+    env.path_prepend = bindir
+    proc = env.run("Say hello again.", work)
+    check("exit 0 with autocli on PATH", proc.returncode == 0, proc.stderr[-300:])
+    text = body()
+    check("the prompt shows how to discover commands", "autocli list" in text, text[-300:])
+    check("the prompt shows the structured output flag", "--format json" in text, text[-300:])
+    check("the prompt says where to add an adapter of your own",
+          "~/.autocli/adapters/" in text, text[-300:])
+    return None
+
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -1321,6 +1368,7 @@ CASES = {
     "big-output": case_big_output,
     "web": case_web,
     "repl-new": case_repl_new,
+    "autocli": case_autocli,
 }
 
 

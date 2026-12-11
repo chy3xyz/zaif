@@ -1627,6 +1627,15 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
     if (guidance.len > 0) {
         tools_note = try std.fmt.allocPrint(alloc, "{s}\n{s}\n", .{ tools_note, guidance });
     }
+    // autocli: one paragraph, and only when it is installed, because the
+    // prompt is paid for on every request.
+    const autocli = try prompt_text.autocliNote(alloc, io);
+    defer alloc.free(autocli);
+    if (autocli.len > 0) {
+        const with_autocli = try std.fmt.allocPrint(alloc, "{s}\n{s}\n", .{ tools_note, autocli });
+        if (tools_note.len > 0) alloc.free(tools_note);
+        tools_note = with_autocli;
+    }
     const escalation = if (profile == .off or !cfg.escalate) "" else try buildEscalationNote(alloc, io, cfg.extra_tools);
     // The project's own rules ride along with the fixed prompt, looked up from
     // the workdir upwards so a task in a subdirectory still sees the conventions

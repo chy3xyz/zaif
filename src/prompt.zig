@@ -72,6 +72,23 @@ pub fn buildEscalationNote(alloc: std.mem.Allocator, io: Io, extra: []const []co
     return try alloc.dupe(u8, "[harness] that command failed twice. Read the exact lines you need and change one small piece at a time instead of rewriting a whole file.");
 }
 
+/// One paragraph about autocli, the command that turns a site into a CLI
+/// command. It is short on purpose: the prompt is paid for on every request,
+/// so the note only earns its place when it stops the model from spending
+/// turns on curl plus parsing, or on re-deriving a command it already wrote.
+pub const autocli_note =
+    "autocli turns a site into a command: `autocli list`, then " ++
+    "`autocli <site> <command> [args] --format json --limit N` returns structured " ++
+    "data in one call, which costs far fewer tokens than curl plus parsing. " ++
+    "When a task needs a site without an adapter, write " ++
+    "`~/.autocli/adapters/<site>/<command>.yaml` once and call it next time.\n";
+
+/// The note when autocli is installed, an empty string otherwise.
+pub fn autocliNote(alloc: std.mem.Allocator, io: Io) ![]const u8 {
+    if (!toolOnPath(alloc, io, "autocli")) return alloc.dupe(u8, "");
+    return alloc.dupe(u8, autocli_note);
+}
+
 /// Cheap or small models: they get the list plus an explicit nudge towards it.
 const WEAK_MARKERS = [_][]const u8{ "flash", "mini", "small", "lite", "nano", "haiku", "7b", "8b", "32b", "turbo", "cheap" };
 
@@ -184,6 +201,14 @@ test "a short project file is passed through untouched" {
     const out = try clipProjectText(std.testing.allocator, "be brief", 10);
     try std.testing.expectEqualStrings("be brief", out);
     try std.testing.expectEqualStrings("be brief", try clipProjectText(std.testing.allocator, "be brief", 0));
+}
+
+test "the autocli note says how to call it and where to add one" {
+    try std.testing.expect(std.mem.indexOf(u8, autocli_note, "autocli list") != null);
+    try std.testing.expect(std.mem.indexOf(u8, autocli_note, "--format json") != null);
+    try std.testing.expect(std.mem.indexOf(u8, autocli_note, "~/.autocli/adapters/") != null);
+    // Paid for on every request: a longer note would cost more than it saves.
+    try std.testing.expect(autocli_note.len < 420);
 }
 
 test "auto profile nudges cheap models only" {
