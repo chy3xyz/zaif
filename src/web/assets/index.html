@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Zeg terminal</title>
+  <!-- xterm.js is vendored (`assets/vendor/`, MIT) and served by this gateway,
+       so the terminal page loads no third-party code: the page shares an origin
+       with the account portal, and a CDN compromise would expose the portal's
+       browser session. All URLs below are relative to the page directory, so
+       the same file works at `/` and under `/user/<uid>/`. -->
+  <!-- Inline SVG favicon: the page is served at `/` or under an arbitrary
+       prefix (`/user/<uid>/`), so a data URI (no request, no base path) is the
+       only form that always resolves. Same mark as the portal's favicon.svg. -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%2304060a'/%3E%3Crect x='3' y='3' width='26' height='26' fill='none' stroke='%233dff9a' stroke-width='1.5'/%3E%3Crect x='8' y='9' width='3' height='14' fill='%233dff9a'/%3E%3Crect x='14' y='17' width='10' height='3' fill='%234de1ff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="assets/xterm.css" />
+
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1115;
+      --panel: #171a21;
+      --border: #2a2f3a;
+      --text: #d8dee9;
+      --muted: #8a93a6;
+      --accent: #4da3ff;
+      --danger: #ff6b6b;
+      --ok: #48d68b;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    /* `--app-height` is the *visual* viewport height, published by the script
+       below. Mobile browsers do not shrink the layout viewport for the soft
+       keyboard, so a plain `height: 100%` lays the terminal out behind the
+       keyboard; in fullscreen/installed mode the layout viewport can also
+       reach under the status bar and the navigation bar. Either way the last
+       rows (bottom frame line and the terminal's status bar) end up where the
+       user cannot see them. `overflow: hidden` additionally keeps iOS from
+       scrolling the page when xterm's hidden textarea is focused, which used
+       to push those rows out of view. */
+    body {
+      /* Anchored to the visual viewport (see the script): `--app-top`
+         compensates the pan the browser applies when it scrolls xterm's hidden
+         textarea into view for the keyboard, `--app-height` is the visible
+         height. Both fall back to the layout viewport before the first tick. */
+      position: absolute;
+      top: var(--app-top, 0px);
+      left: 0;
+      right: 0;
+      height: var(--app-height, 100%);
+      /* Safe-area padding is only reserved while the page really owns the
+         whole screen (fullscreen, see below). In a normal browser tab the
+         browser chrome already keeps the page between the status bar and the
+         navigation bar, so padding by the insets there would only show as
+         blank bands above and below the terminal — including right after
+         leaving fullscreen, when a browser keeps reporting the insets. */
+      padding: var(--safe-top, 0px) var(--safe-right, 0px)
+               var(--safe-bottom, 0px) var(--safe-left, 0px);
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      display: flex;
+      flex-direction: column;
+    }
+    /* `viewport-fit=cover` (see the viewport meta tag) lets the page reach
+       under the status bar, the display cutout and the navigation bar in
+       fullscreen, where the system bars are no longer laid out around the
+       page. Reserve the safe-area insets there so the terminal's top frame
+       line and its status bar are never occluded. The variables fall back to
+       0px everywhere else, so leaving fullscreen removes the reservation
+       again. */
+    body.fullscreen,
+    html:fullscreen body,
+    html:-webkit-full-screen body {
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-right: env(safe-area-inset-right, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --safe-left: env(safe-area-inset-left, 0px);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 10px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    header .title {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      margin-right: 4px;
+      padding: 2px 4px;
+      margin-left: -4px;
+      border-radius: 6px;
+      white-space: nowrap;
+      color: inherit;
+      text-decoration: none;
+    }
+    header .title .mark { width: 18px; height: 18px; border-radius: 4px; flex: none; }
+    header .title .accent { color: var(--accent); }
+    label { color: var(--muted); font-size: 12px; }
+    input {
+      background: #0b0d12;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font: inherit;
+      min-width: 0;
+    }
+    input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+    #session { width: 150px; }
+    /* Safari's password AutoFill treats a text field followed by a password
+       field in the same form as username+password and draws its key icon on
+       both. Keeping the token in its own form isolates it, while
+       `display: contents` leaves the toolbar flex layout untouched. */
+    #token-form { display: contents; }
+    #token { width: 260px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .combo { display: inline-flex; }
+    #session-menu {
+      /* left/top/width are set from the input's getBoundingClientRect() so the
+         menu's left edge lines up exactly with the input on every browser. */
+      position: absolute;
+      left: 0;
+      top: 0;
+      z-index: 20;
+      background: #0b0d12;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    #session-menu[hidden] { display: none; }
+    #session-menu .item {
+      padding: 6px 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #session-menu .item:hover, #session-menu .item.active { background: #232936; color: var(--accent); }
+    #session-menu .empty { padding: 6px 8px; color: var(--muted); font-size: 12px; }
+    button {
+      background: #232936;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #1d4f86; border-color: #2b6fb8; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #enable-mouse { border-color: var(--accent); color: var(--accent); }
+    #enable-mouse[hidden] { display: none; }
+    /* The token field is hidden once the connection is established. */
+    #token[hidden] { display: none; }
+    #status {
+      margin-left: auto;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    #dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    #dot.ok { background: var(--ok); }
+    #dot.err { background: var(--danger); }
+    #dot.busy { background: var(--accent); }
+    /* Sits at the far right of the toolbar, after the connection status. */
+    #fullscreen {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 30px;
+      padding: 0;
+      margin-left: 8px;
+      flex: none;
+    }
+    #fullscreen[hidden] { display: none; }
+    #fullscreen svg { width: 16px; height: 16px; display: block; }
+    #fullscreen .icon-exit { display: none; }
+    #fullscreen[aria-pressed="true"] .icon-enter { display: none; }
+    #fullscreen[aria-pressed="true"] .icon-exit { display: block; }
+    /* CSS-only fullscreen fallback (phones whose browser refuses element
+       fullscreen): the toolbar is hidden, so keep a small floating control to
+       get back. It is only rendered for that fallback; native fullscreen uses
+       Escape / the system back gesture. */
+    #exit-fullscreen {
+      display: none;
+      position: fixed;
+      top: calc(8px + env(safe-area-inset-top, 0px));
+      right: calc(8px + env(safe-area-inset-right, 0px));
+      z-index: 40;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border-radius: 8px;
+      background: rgba(35, 41, 54, 0.72);
+      opacity: 0.55;
+    }
+    #exit-fullscreen:hover, #exit-fullscreen:focus-visible { opacity: 1; }
+    #exit-fullscreen svg { width: 16px; height: 16px; display: block; }
+    body.fallback-fullscreen #exit-fullscreen { display: inline-flex; }
+    /* In fullscreen the terminal is the whole experience: the toolbar would
+       only steal rows from it, so hide it along with the hint. `!important` is
+       needed because the hint's display is also set inline by showHint(). The
+       `:fullscreen` variants are a safety net for browsers that enter native
+       fullscreen without dispatching `fullscreenchange` reliably; the
+       `body.fullscreen` class also drives a CSS-only fallback on phones whose
+       browser refuses element fullscreen. */
+    body.fullscreen header,
+    body.fullscreen #hint,
+    body.fullscreen #session-menu,
+    html:fullscreen header,
+    html:fullscreen #hint,
+    html:fullscreen #session-menu,
+    html:-webkit-full-screen header,
+    html:-webkit-full-screen #hint,
+    html:-webkit-full-screen #session-menu { display: none !important; }
+    body.fullscreen #terminal-wrap,
+    html:fullscreen #terminal-wrap,
+    html:-webkit-full-screen #terminal-wrap { padding: 0; }
+    #hint {
+      padding: 6px 10px;
+      color: var(--muted);
+      font-size: 12px;
+      border-bottom: 1px solid var(--border);
+      background: #12151b;
+      display: none;
+    }
+    #hint code { color: var(--text); }
+    #terminal-wrap {
+      flex: 1;
+      min-height: 0;
+      padding: 6px 8px 8px;
+      background: #0b0d12;
+      /* Anchor for the sticky-modifier keycaps. */
+      position: relative;
+    }
+    #terminal { width: 100%; height: 100%; }
+    /* Soft-keyboard sticky modifiers (CTRL/ALT/SHIFT) armed from the status
+       bar: shown as keycaps in the terminal's top-right corner, in that order,
+       and hidden again as soon as none is armed. `pointer-events: none` keeps
+       the overlay from swallowing terminal mouse reporting. */
+    #sticky-badges {
+      position: absolute;
+      top: 9px;
+      right: 11px;
+      z-index: 5;
+      display: flex;
+      gap: 6px;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #sticky-badges[hidden], #sticky-badges kbd[hidden] { display: none; }
+    #sticky-badges kbd {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 36px;
+      padding: 3px 7px 4px;
+      font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.08em;
+      color: #eaf2ff;
+      background: linear-gradient(#2b6fb8, #1d4f86);
+      border: 1px solid var(--accent);
+      border-radius: 5px;
+      box-shadow:
+        0 2px 0 #0b1b2d,
+        0 3px 6px rgba(0, 0, 0, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+    }
+    /* Blink trims half of the advance of full-width punctuation (`，。：；`)
+       with `text-spacing-trim`, which is nice for prose but wrong for a cell
+       grid: xterm measures the trimmed advance while the server reserved two
+       cells, so every CJK punctuation mark shifted the rest of the line and the
+       frame borders came out ragged. Keep the full advance (browsers without
+       the property simply ignore it).
+       `text-autospace` would insert extra space between CJK and latin text, so
+       it is disabled for the same reason. */
+    .xterm,
+    .xterm .xterm-rows,
+    .xterm .xterm-width-cache-measure-container {
+      text-spacing-trim: space-all;
+      text-autospace: no-autospace;
+    }
+    /* Zeg repaints the whole viewport on every frame, so the web terminal owns
+       the entire display: no history to scroll, hence no scrollbar. */
+    .xterm .xterm-viewport {
+      background: #0b0d12 !important;
+      overflow-y: hidden;
+      scrollbar-width: none;
+    }
+    .xterm .xterm-viewport::-webkit-scrollbar { display: none; }
+    /* A disabled action cannot be clicked anyway, so it is removed instead of
+       only dimmed. This keeps the header to the useful controls and saves a
+       row on phones (Connect is disabled while connected, Disconnect while
+       disconnected). */
+    #connect:disabled, #disconnect:disabled { display: none; }
+    @media (max-width: 720px) {
+      #token { width: 100%; flex: 1 1 160px; }
+      #session { width: 110px; }
+      header { gap: 6px; }
+      /* No `#status` override here: it stays inline (`margin-left: auto`) and
+         only wraps when the flex line genuinely runs out of room. Forcing
+         `width: 100%` used to push it onto its own row even when the hidden
+         session/token fields had left plenty of space. */
+    }
+    /* Narrow portrait screens (phones): the header is short on room. Once the
+       socket is open the target session cannot change without reconnecting
+       (the token field is hidden too), so the title and the session picker go
+       away and give their row to the terminal. They come back as soon as the
+       connection drops. */
+    @media (max-width: 720px) and (orientation: portrait) {
+      body.connected .title,
+      body.connected #session-label,
+      body.connected #session-combo { display: none; }
+    }
+    /* Connection failures (max connections, token, channel, --login) are
+       explained in a modal: a failed WebSocket gives the page no status or
+       body, so the reason comes from GET /preflight and is shown here. */
+    #modal {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(3, 5, 8, 0.72);
+      backdrop-filter: blur(2px);
+    }
+    #modal[hidden] { display: none; }
+    #modal-card {
+      width: min(520px, 100%);
+      max-height: 80vh;
+      overflow: auto;
+      border: 1px solid #3dff9a;
+      border-radius: 8px;
+      background: #0b0d12;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
+      padding: 18px 20px 16px;
+      color: #e8f2ea;
+      font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    #modal-card h2 {
+      margin: 0 0 10px;
+      font-size: 15px;
+      letter-spacing: 0.02em;
+      color: #3dff9a;
+    }
+    #modal-message { margin: 0 0 10px; }
+    #modal-action { margin: 0 0 12px; color: #b8c8be; white-space: pre-wrap; }
+    #modal-action code {
+      color: #4de1ff;
+      background: #131a21;
+      padding: 1px 4px;
+      border-radius: 3px;
+    }
+    #modal-detail { margin: 0 0 12px; color: #ff9d7a; white-space: pre-wrap; }
+    #modal-detail[hidden] { display: none; }
+    #modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="title" id="brand" href="/my-terminal" target="_top" rel="noopener" title="My terminal">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <rect width="32" height="32" rx="4" fill="#04060a" />
+        <rect x="3" y="3" width="26" height="26" fill="none" stroke="#3dff9a" stroke-width="1.5" />
+        <rect x="8" y="9" width="3" height="14" fill="#3dff9a" />
+        <rect x="14" y="17" width="10" height="3" fill="#4de1ff" />
+      </svg>
+      <span>Zeg <span class="accent">terminal</span></span>
+    </a>
+    <label for="session" id="session-label">session</label>
+    <div id="session-combo" class="combo">
+      <input id="session" name="zeg-session" placeholder="session name"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             role="combobox" aria-autocomplete="list" aria-controls="session-menu" aria-expanded="false" />
+      <div id="session-menu" role="listbox" hidden></div>
+    </div>
+    <form id="token-form" autocomplete="off" onsubmit="return false">
+      <input id="token" name="zeg-token" type="password" placeholder="********"
+             aria-label="token"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             data-1p-ignore data-lpignore="true" />
+    </form>
+    <button id="connect" class="primary">Connect</button>
+    <button id="disconnect" disabled>Disconnect</button>
+    <button id="enable-mouse" hidden title="Re-enable pane mouse handling">Enable mouse</button>
+    <div id="status"><span id="dot"></span><span id="status-text">disconnected</span></div>
+    <button id="fullscreen" title="Enter fullscreen" aria-label="Enter fullscreen" aria-pressed="false">
+      <svg class="icon-enter" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4" />
+      </svg>
+      <svg class="icon-exit" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 6h4V2M14 6h-4V2M2 10h4v4M14 10h-4v4" />
+      </svg>
+    </button>
+  </header>
+  <button id="exit-fullscreen" title="Exit fullscreen" aria-label="Exit fullscreen">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" />
+    </svg>
+  </button>
+  <div id="hint"></div>
+  <div id="modal" hidden>
+    <div id="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title">Cannot connect</h2>
+      <p id="modal-message"></p>
+      <p id="modal-action"></p>
+      <p id="modal-detail" hidden></p>
+      <div id="modal-actions">
+        <button id="modal-close" class="primary" type="button">OK</button>
+      </div>
+    </div>
+  </div>
+  <div id="terminal-wrap">
+    <div id="terminal"></div>
+    <div id="sticky-badges" hidden aria-hidden="true">
+      <kbd data-mod="ctrl">CTRL</kbd>
+      <kbd data-mod="alt">ALT</kbd>
+      <kbd data-mod="shift">SHIFT</kbd>
+    </div>
+  </div>
+
+  <script type="module">
+import{Terminal as dt}from"./assets/xterm.mjs";import{FitAddon as mt}from"./assets/addon-fit.mjs";const u=e=>document.getElementById(e),p=u("session"),d=u("session-menu"),Z=u("token"),ht=u("session-label");document.body.appendChild(d);const C=u("connect"),T=u("disconnect"),M=u("enable-mouse"),pt=u("status-text"),gt=u("dot"),G=u("fullscreen"),bt=u("exit-fullscreen"),_e=u("hint"),R=u("sticky-badges"),Ce="Zeg terminal";function $e(e){document.title=e?`${Ce} - ${e}`:Ce}const V=new URLSearchParams(location.search),Fe=(()=>{const e=Number.parseInt(V.get("fontSize")||"",10);return e>=6&&e<=48?e:14})(),Le=(V.get("font")||"").trim(),wt=V.get("cjkWidth")!=="natural",yt=['"Sarasa Mono SC"','"Sarasa Term SC"','"Sarasa Mono HC"','"M PLUS 1 Code"','"Iosevka Term"','"Iosevka"'],xt=["ui-monospace","SFMono-Regular","Menlo","Monaco","Consolas",'"Liberation Mono"'],Ae="zeg-cjk-wide",St=["PingFangSC-Regular","PingFang SC","HiraginoSansGB-W3","Hiragino Sans GB","STHeitiSC-Light","Heiti SC","Microsoft YaHei","MicrosoftYaHei","SimHei","Noto Sans CJK SC","NotoSansCJKsc-Regular","Source Han Sans SC","SourceHanSansSC-Regular","WenQuanYi Micro Hei","WenQuanYi Zen Hei"],kt=["U+1100-115F","U+2E80-303F","U+3040-30FF","U+3105-318E","U+3190-33FF","U+3400-4DBF","U+4E00-9FFF","U+A000-A4CF","U+A960-A97C","U+AC00-D7FF","U+F900-FAFF","U+FE10-FE19","U+FE30-FE6F","U+FF01-FF60","U+FFE0-FFE6"].join(", ");function Te(){const e=yt.concat(xt).join(", ");return Le?`${Le}, ${e}`:e}const ae=document.createElement("canvas").getContext("2d");function Me(e,t){return ae?(ae.font=`${Fe}px ${e}`,ae.measureText(t).width):0}let z=null,Re=0;function Et(e){z||(z=document.createElement("style"),document.head.appendChild(z));const t=St.map(n=>`local("${n}")`).join(", ");z.textContent=`@font-face { font-family: "${Ae}"; font-style: normal; font-weight: 100 900; src: ${t}; size-adjust: ${(e*100).toFixed(3)}%; unicode-range: ${kt}; }`}let le="",ze=0,Oe=0;async function Ie(){try{await Promise.race([document.fonts.ready,new Promise(l=>setTimeout(l,1500))])}catch{}const e=Te(),t=Me(e,"W"),n=Me(`${e}, monospace`,"\u4E2D");if(!(t>0)||!(n>0))return;const o=wt?2*t/n:1,i=Math.abs(o-1)>.02?o:1;Math.abs(i-Re)>.005&&(i===1&&z?z.textContent="":i!==1&&Et(i),Re=i);const a=Math.abs(t-ze)>.01||Math.abs(n-Oe)>.01;ze=t,Oe=n;const r=`"${Ae}", ${e}, monospace`;r===le&&!a||(r===le&&(s.options.fontFamily=`${r} `),s.options.fontFamily=r,le=r,J(!0))}document.fonts.addEventListener("loadingdone",()=>{Ie()});const s=new dt({cursorBlink:!0,convertEol:!1,scrollback:0,macOptionIsMeta:!0,fontFamily:`${Te()}, monospace`,fontSize:Fe,theme:{background:"#0b0d12",foreground:"#d8dee9",cursor:"#4da3ff",black:"#000000",red:"#ff6b6b",green:"#48d68b",yellow:"#f0c674",blue:"#4da3ff",magenta:"#c397d8",cyan:"#56b6c2",white:"#d8dee9",brightBlack:"#5c6370",brightRed:"#ff8a8a",brightGreen:"#7bf0b0",brightYellow:"#ffd98a",brightBlue:"#84c1ff",brightMagenta:"#d7aef3",brightCyan:"#7fd6e0",brightWhite:"#ffffff"}}),Pe=new mt;s.loadAddon(Pe),s.open(u("terminal"));let Ne=0,O=!1;const Ue=window.matchMedia?window.matchMedia("(pointer: coarse)"):null,vt=()=>!!(Ue&&Ue.matches);let Be=0;function ue(e=!1){const t=s.textarea;if(!t)return;const n=e?"latin":"text";t.inputMode!==n&&(t.inputMode=n);const o=performance.now();!(o-Be<500)&&vt()&&document.activeElement===t&&!rt()&&t.blur(),Be=o,s.focus()}function _t(e,t){const n=Ke(e,t);if(!n||n.row!==s.rows-1)return null;const o=Ve(n.column);return!o||o.name!=="CTRL"&&o.name!=="ALT"&&o.name!=="SHIFT"?null:o}u("terminal-wrap").addEventListener("touchstart",e=>{if(e.touches.length!==1)return;const t=s.textarea;if(!t)return;Ne=performance.now();const n=e.touches[0],o=Ke(n.clientX,n.clientY);if(o!==null&&o.row>0&&o.row<s.rows-1){O=!1,ue(!1);return}if(_t(n.clientX,n.clientY)){O=!1,ue(!0);return}O=!1,!(document.activeElement===t||rt())&&(O=!0,t.inputMode="none")},{capture:!0,passive:!0}),s.textarea.addEventListener("focus",()=>{O&&(performance.now()-Ne>1e3||(O=!1,s.textarea.blur()))});function Ct(e){const t=()=>{const n=document.createElement("textarea");n.value=e,n.setAttribute("readonly",""),n.style.position="fixed",n.style.opacity="0",document.body.appendChild(n),n.select();try{document.execCommand("copy")}catch{}n.remove()};navigator.clipboard&&window.isSecureContext?navigator.clipboard.writeText(e).catch(t):t()}s.parser.registerOscHandler(52,e=>{const t=e.indexOf(";"),n=t>=0?e.slice(t+1):e;if(!n||n==="?")return!0;try{const o=atob(n),i=Uint8Array.from(o,a=>a.charCodeAt(0));Ct(new TextDecoder().decode(i))}catch{}return!0});const $t="\x1B[?1000h\x1B[?1002h\x1B[?1003h\x1B[?1006h",Ft="\x1B[?1000l\x1B[?1002l\x1B[?1003l\x1B[?1006l";let He=!1;function fe(e){He!==e&&(He=e,s.write(e?$t:Ft))}function De(e){fe(e),M.hidden=e,e||(M.disabled=!1)}let c=null,I=0,k=!1,S=!1,E=!1,P=!1,N=!1,w=!1,$=0,Y=!1,v=!1;function g(e,t=""){pt.textContent=e,gt.className=t}const j=()=>document.fullscreenElement||document.webkitFullscreenElement||null;let y=!1,_=!1;function F(){document.body.classList.toggle("fullscreen",y),document.body.classList.toggle("fallback-fullscreen",y&&_),G.setAttribute("aria-pressed",y?"true":"false");const e=y?"Exit fullscreen":"Enter fullscreen";G.title=e,G.setAttribute("aria-label",e),window.__zegDebugRender&&window.__zegDebugRender(),H(),requestAnimationFrame(()=>{H();const t=`${s.cols}x${s.rows}`;J(!1),`${s.cols}x${s.rows}`!==t&&(clearTimeout(I),me())})}function Q(){y=!!j(),_=!1,F()}function We(){y=!1,_=!1,F(),s.focus()}async function Lt(){if(y){if(We(),j())try{await(document.exitFullscreen?document.exitFullscreen():document.webkitExitFullscreen())}catch{Q()}return}if(y=!0,_=!1,F(),!j()){setTimeout(()=>{y&&!j()&&(_=!0,F())},800);try{const e=document.documentElement,t=e.requestFullscreen||e.webkitRequestFullscreen;if(!t){_=!0,F();return}await t.call(e)}catch{_=!0,F();return}j()?Q():(_=!0,F())}}G.addEventListener("click",Lt),bt.addEventListener("click",We),document.addEventListener("fullscreenchange",Q),document.addEventListener("webkitfullscreenchange",Q);function U(e){_e.innerHTML=e,_e.style.display=e?"block":"none"}function de(e){Z.hidden=e,document.body.classList.toggle("connected",e),e&&W()}function J(e=!0){const t=`${s.cols}x${s.rows}`;try{Pe.fit()}catch{}if(`${s.cols}x${s.rows}`!==t){try{s.clear()}catch{}w=!0}try{s.scrollToBottom()}catch{}pe(),e&&je()}function je(){if(!c||c.readyState!==WebSocket.OPEN){N=!1;return}N=!0,clearTimeout(I),I=setTimeout(me,80)}function me(){if(N=!1,clearTimeout(I),!c||c.readyState!==WebSocket.OPEN){w=!1,clearTimeout($);return}w=Y,clearTimeout($),w&&($=setTimeout(()=>{w=!1},1500)),c.send(JSON.stringify({terminal_resize:{new_size:{cols:s.cols,rows:s.rows}}}))}function At(){!c||c.readyState!==WebSocket.OPEN||(c.send(JSON.stringify({attach_client:{cli_assets:{terminal_window_size:{cols:s.cols,rows:s.rows}},is_web_client:!0}})),Y=!0)}function Tt(e){v||!c||c.readyState!==WebSocket.OPEN||c.send(JSON.stringify({action:{action:{write:{bytes:e}},is_cli_client:!0}}))}function x(e,t,n){!c||c.readyState!==WebSocket.OPEN||c.send(JSON.stringify({key:{key:{bare_key:e,key_modifiers:t},raw_bytes:n,is_kitty_keyboard_protocol:!1}}))}function he(){!c||c.readyState!==WebSocket.OPEN||c.send(JSON.stringify({web_sticky_modifiers:{ctrl:k,alt:S,shift:E}}))}function X(){k=!1,S=!1,E=!1,P=!1,Je()}function L(){!k&&!S&&!E||(X(),he())}function Je(){const e={ctrl:k,alt:S,shift:E};let t=!1;for(const n of R.children){const o=!!e[n.dataset.mod];n.hidden=!o,o&&(t=!0)}R.hidden=!t,t&&pe()}function pe(){if(R.hidden)return;const e=u("terminal").querySelector(".xterm-screen");if(!e||s.rows<=0)return;const t=u("terminal-wrap").getBoundingClientRect(),n=e.getBoundingClientRect();if(!(n.width>0)||!(n.height>0))return;const o=n.height/s.rows,i=R.offsetHeight;R.style.top=`${n.top-t.top+(o-i)/2}px`,R.style.right=`${t.right-n.right}px`}function qe(){const e=u("terminal").querySelector(".xterm-screen");if(!e||s.rows<=0||s.cols<=0)return null;const t=e.getBoundingClientRect();return!(t.width>0)||!(t.height>0)?null:t}function Ke(e,t){const n=qe();return!n||t<n.top||t>=n.bottom||e<n.left||e>=n.right?null:{row:Math.min(s.rows-1,Math.max(0,Math.floor((t-n.top)/(n.height/s.rows)))),column:Math.min(s.cols-1,Math.max(0,Math.floor((e-n.left)/(n.width/s.cols))))}}function Mt(e){const t=qe();return!t||e<t.top||e>=t.bottom?null:Math.min(s.rows-1,Math.max(0,Math.floor((e-t.top)/(t.height/s.rows))))}function Rt(e){const t=Mt(e);return t!==null&&t>0&&t<s.rows-1}function zt(e){const t=parseInt(e,10);if(!Number.isFinite(t))return 0;const n=t-1;return(n&4?1:0)|(n&2?2:0)|(n&1?4:0)}function ge(e){return 1+(e&4?1:0)+(e&2?2:0)+(e&1?4:0)}function Ot(e,t,n,o){let i=e;return n&&(t>=64&&t<=95?i=String.fromCharCode(t&31):t>=97&&t<=122?i=String.fromCharCode(t-96):t===32?i="\0":t===63&&(i="\x7F")),o&&(i="\x1B"+i),i}const Ze={1:"!",2:"@",3:"#",4:"$",5:"%",6:"^",7:"&",8:"*",9:"(",0:")","-":"_","=":"+","[":"{","]":"}","\\":"|",";":":","'":'"',",":"<",".":">","/":"?","`":"~"};function It(e,t){if(!t)return e;let n=/^\x1b\[([0-9;]*)([A-Za-z~])$/.exec(e);if(n){const o=n[1]?n[1].split(";"):[],a=(o.length>1?parseInt(o[1],10)-1:0)|t;return n[2]==="~"?`\x1B[${o[0]||"1"};${ge(a)}~`:`\x1B[${o[0]||"1"};${ge(a)}${n[2]}`}return n=/^\x1bO([A-Za-z])$/.exec(e),n?`\x1B[1;${ge(t)}${n[1]}`:e}function Pt(e,t){const n=It(e,t);let o=/^\x1b\[([0-9;]*)([A-Za-z~])$/.exec(e);if(o){const i=o[1]?o[1].split(";"):[],a=o[2],r=i.length>0&&i[0]!==""?parseInt(i[0],10):0,l=(i.length>1?zt(i[1]):0)|t,f={A:{up:{}},B:{down:{}},C:{right:{}},D:{left:{}},H:{home:{}},F:{end:{}},P:{f:1},Q:{f:2},R:{f:3},S:{f:4}}[a];if(f)return x(f,l,n),!0;if(a==="Z")return x({tab:{}},4|t,n),!0;if(a==="~"){const h={15:5,17:6,18:7,19:8,20:9,21:10,23:11,24:12};if(h[r])return x({f:h[r]},l,n),!0;const A={1:{home:{}},2:{insert:{}},3:{delete:{}},4:{end:{}},5:{page_up:{}},6:{page_down:{}},7:{home:{}},8:{end:{}}}[r];if(A)return x(A,l,n),!0}return!1}if(o=/^\x1bO([A-Za-z])$/.exec(e),o){const i={A:{up:{}},B:{down:{}},C:{right:{}},D:{left:{}},H:{home:{}},F:{end:{}},P:{f:1},Q:{f:2},R:{f:3},S:{f:4}}[o[1]];if(i)return x(i,t,n),!0}return o=/^\x1b([\x20-\x7e])$/.exec(e),o?(x({char:o[1].charCodeAt(0)},2|t,n),!0):!1}function Ge(e){if(v||!e)return;const t=(k?1:0)|(S?2:0)|(E?4:0);if(e.startsWith("\x1B[200~")){L();const n="\x1B[201~",o=e.endsWith(n)?e.slice(6,e.length-n.length):e.slice(6);Ge(o);return}if(e.length>1&&e.startsWith("\x1B")){if(Pt(e,t)){L();return}Tt(e),L();return}if(e==="\x1B"){x({esc:{}},t,S?"\x1B\x1B":"\x1B"),L();return}for(const n of e){const o=n.codePointAt(0),i=k,a=S,r=E;let l,f=0,h=n;o===9?(l={tab:{}},r&&!i&&!a&&(h="\x1B[Z")):o===13||o===10?l={enter:{}}:o===127?l={backspace:{}}:o===0?(l={char:32},f=1):o>=1&&o<=26?(l={char:96+o},f=1):o>=28&&o<=31?(l={char:o+64},f=1):l={char:o};let A=r?4:0;if(r&&!i&&!a&&o!==0&&f===0)if(o>=97&&o<=122){const ve=o-32;A=0,l={char:ve},h=String.fromCharCode(ve)}else o>=65&&o<=90?A=0:Ze[n]&&(h=Ze[n]);h=Ot(h,o,i&&!(f&1),a&&!(f&2)),x(l,f|(i?1:0)|(a?2:0)|A,h),(i||a||r)&&L()}}function Ve(e){if(s.rows<=0)return null;const t=s.buffer.active.getLine(s.buffer.active.baseY+s.rows-1);if(!t)return null;const n=t.translateToString(!0),o=/\b(CTRL|ALT|SHIFT|TAB|ESC)\b/g;let i;for(;(i=o.exec(n))!==null;){const a=i.index,r=a>0?n[a-1]:" ";if(r!==" "&&r!=="\u2502"&&r!=="|")continue;let l=a+i[0].length;if(i[1]==="ESC"||i[1]==="TAB"){if(e>=a&&e<l)return{name:i[1]};continue}if(n[l]==="+")continue;let f=l;for(;f<n.length&&n[f]===" ";)f++;if(n[f]!=="+")continue;l=f+1;let h=l;for(;h<n.length&&n[h]===" ";)h++;if(!(h<n.length&&n[h]!=="\u2502"&&n[h]!=="|")&&e>=a&&e<l)return{name:i[1]}}return null}function Nt(e){const t=/^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(e);if(!t)return null;const n=Number(t[1]),o=Number(t[2]),i=Number(t[3]),a=t[4]==="m",r=(n&32)!==0,l=(n&64)!==0,f=n&3;return{event_type:r?"motion":a?"release":"press",left:!l&&f===0,middle:!l&&f===1,right:!l&&f===2,wheel_up:l&&f===0,wheel_down:l&&f===1,shift:(n&4)!==0,alt:(n&8)!==0,ctrl:(n&16)!==0,position:{line:i,column:o}}}function Ut(e){try{const t=new URL(e,location.href);if(t.protocol!=="http:"&&t.protocol!=="https:"&&t.protocol!=="mailto:")return;if(t.protocol==="mailto:"){location.href=t.href;return}const n=window.open(t.href,"_blank");if(n)try{n.opener=null}catch{}else location.href=t.href}catch{}}function Ye(e){v||!c||c.readyState!==WebSocket.OPEN||c.send(JSON.stringify({action:{action:{mouse_event:{event:e}},is_cli_client:!0}}))}function ee(){const e=location.pathname;if(e.endsWith("/"))return e.slice(0,-1);const t=e.lastIndexOf("/");return t<=0?"":e.slice(0,t)}function Bt(){const e=u("brand");if(!/^\/user\/[^/]+$/.test(ee())){e.removeAttribute("href"),e.removeAttribute("target"),e.removeAttribute("title");return}e.href="/my-terminal"}Bt();const B=u("modal"),Ht=u("modal-title"),Dt=u("modal-message"),Wt=u("modal-action"),te=u("modal-detail");let q=null;function Qe(e,t){e.textContent="",String(t||"").split("`").forEach((o,i)=>{if(o)if(i%2===1){const a=document.createElement("code");a.textContent=o,e.appendChild(a)}else e.appendChild(document.createTextNode(o))})}function Xe({title:e,message:t,action:n,detail:o}){q=document.activeElement,Ht.textContent=e||"Cannot connect",Qe(Dt,t||""),Qe(Wt,n||""),o?(te.textContent=o,te.hidden=!1):(te.textContent="",te.hidden=!0),B.hidden=!1,u("modal-close").focus()}function be(){if(!B.hidden){if(B.hidden=!0,q&&typeof q.focus=="function")try{q.focus()}catch{}q=null}}u("modal-close").addEventListener("click",be),B.addEventListener("click",e=>{e.target===B&&be()}),document.addEventListener("keydown",e=>{e.key==="Escape"&&!B.hidden&&(e.preventDefault(),be())});const et={too_many_connections:"Too many terminal connections",channel_off:"Session's web channel is off",session_not_running:"Session is not running",bad_token:"Invalid or expired token",signed_auth_required:"Server not signed in to the portal",session_missing:"No session selected",bad_session:"Invalid session name"};function tt(e){if(e.code!=="too_many_connections")return"";const t=Object.entries(e.sessions||{});if(!t.length)return"";const n=t.sort((o,i)=>i[1]-o[1]||o[0].localeCompare(i[0])).map(([o,i])=>`  ${o} \u2014 ${i} tab${i===1?"":"s"}`);return`In use (${e.limit} allowed):
+${n.join(`
+`)}`}async function nt(e,t){const n=new URLSearchParams({session:e});t&&n.set("token",t);try{const o=await fetch(`${ee()}/preflight?${n}`,{headers:{accept:"application/json"},credentials:"same-origin",cache:"no-store"});return o.status===404?null:await o.json()}catch{return null}}async function jt(e,t){const n=await nt(e,t);!n||n.ok!==!1||Xe({title:et[n.code]||"Cannot connect",message:n.message||"",action:n.action||"",detail:tt(n)})}function Jt(e,t){const o=`${location.protocol==="https:"?"wss:":"ws:"}//${location.host}${ee()}/ws/${encodeURIComponent(e)}`;return t?`${o}?token=${encodeURIComponent(t)}`:o}function we(e="disconnected"){if(N=!1,clearTimeout(I),w=!1,clearTimeout($),X(),c){const t=c;c=null;try{t.close()}catch{}}Y=!1,fe(!1),M.hidden=!0,de(!1),C.disabled=!1,T.disabled=!0,g(e)}async function ne(){const e=p.value.trim(),t=Z.value.trim();if(!e){g("a session name is required","err"),U("List sessions with <code>zeg web --status</code>; enable one with <code>zeg web --session &lt;name&gt; --up</code>.");return}$e(e),we(),U(""),g("checking\u2026","busy"),C.disabled=!0;const n=await nt(e,t);if(n&&n.ok===!1){C.disabled=!1,T.disabled=!0,g("not connected","err"),U(""),Xe({title:et[n.code]||"Cannot connect",message:n.message||"",action:n.action||"",detail:tt(n)});return}s.reset(),g("connecting\u2026","busy"),C.disabled=!0,T.disabled=!1,v=!1;let o;try{o=new WebSocket(Jt(e,t))}catch{g("invalid URL","err"),C.disabled=!1,T.disabled=!0;return}c=o;let i=!1;o.onopen=()=>{c===o&&(g("connected","ok"),de(!0),De(!0),J(!1),me(),X(),w=!1,clearTimeout($),he(),At(),s.focus())},o.onmessage=a=>{if(c!==o)return;let r;try{r=JSON.parse(a.data)}catch{return}if(r.read_only===!0)v=!0,g("connected (read-only)","ok"),U(`This token is read-only: keyboard and mouse input are disabled
+                (window size changes still apply). Ask for a writable token with
+                <code>zeg web --create-token</code>.`);else if(r.render&&typeof r.render.content=="string"){if(N)return;if(w){if(r.render.content.indexOf("\x1B[2J")<0)return;w=!1,clearTimeout($)}s.write(r.render.content,()=>{try{s.scrollToBottom()}catch{}})}else if(r.open_url&&typeof r.open_url.url=="string")Ut(r.open_url.url);else if(r.exit){const l=r.exit.exit_reason||"exited";s.write(`\r
+\x1B[33m[session ${l}]\x1B[0m\r
+`),we(l)}else r.set_mouse_mode?De(!!r.set_mouse_mode.active):r.log&&Array.isArray(r.log.lines)?s.write(`\r
+\x1B[2m${r.log.lines.join(`\r
+`)}\x1B[0m\r
+`):r.log_error&&Array.isArray(r.log_error.lines)&&s.write(`\r
+\x1B[31m${r.log_error.lines.join(`\r
+`)}\x1B[0m\r
+`)},o.onerror=()=>{c===o&&(i=!0,g("connection error (check the session's web channel and token)","err"),U("Make sure <code>zeg web --serve</code> is running and the session's channel is on (<code>zeg web --session &lt;name&gt; --up</code>); <code>zeg web --status</code> shows both."))},o.onclose=a=>{if(c!==o)return;c=null,N=!1,clearTimeout(I),w=!1,clearTimeout($),X(),Y=!1,v=!1,fe(!1),M.hidden=!0,de(!1),C.disabled=!1,T.disabled=!0;const r=a.code?` (${a.code})`:"";g(i?"connection failed":`disconnected${r}`,i?"err":""),s.write(`\r
+\x1B[2m[disconnected]\x1B[0m\r
+`),i&&jt(e,t)}}function qt(e){v||!e||!c||c.readyState!==WebSocket.OPEN||c.send(JSON.stringify({action:{action:{paste:{chars:e}},is_cli_client:!0}}))}u("terminal").addEventListener("paste",e=>{const t=e.clipboardData||window.clipboardData,n=t?t.getData("text"):"";e.preventDefault(),e.stopPropagation(),qt(n)},!0),s.onData(e=>{const t=Nt(e);if(t){if(t.event_type==="press"&&t.left&&t.position.line===s.rows){const n=Ve(t.position.column-1);if(n){if(n.name==="ESC"||n.name==="TAB"){n.name==="ESC"?x({esc:{}},0,"\x1B"):x({tab:{}},0,"	"),L(),P=!0;return}P=!0,n.name==="CTRL"?k=!k:n.name==="ALT"?S=!S:n.name==="SHIFT"&&(E=!E),Je(),he(),Ye(t);return}}if(t.event_type==="press"&&(P=!1),t.event_type==="release"&&P){P=!1;return}(t.event_type==="press"||t.event_type==="release"||t.wheel_up||t.wheel_down)&&L(),Ye(t);return}Ge(e)}),s.onResize(()=>{pe(),je()}),new ResizeObserver(()=>J(!0)).observe(u("terminal-wrap")),window.addEventListener("resize",()=>J(!0));const m=window.visualViewport||null;let oe=m?m.height:0,ot=0,it=0,ie=!1,st=0,ye=0;function rt(){return m?window.innerHeight-m.height>150?!0:ie:!1}function ct(){ye=0;const e=m?m.height:window.innerHeight;if(!(e>0))return;m&&(!(performance.now()-st<800)&&e<oe-120?ie=!0:e>oe+120&&(ie=!1),oe=e);const t=Math.round(e);t!==ot&&(ot=t,document.documentElement.style.setProperty("--app-height",`${t}px`));const n=m&&m.scale<=1.01?Math.max(0,Math.round(m.offsetTop)):0;n!==it&&(it=n,document.documentElement.style.setProperty("--app-top",`${n}px`))}function H(){ye||(ye=requestAnimationFrame(ct))}if(m&&(m.addEventListener("resize",H),m.addEventListener("scroll",H)),window.addEventListener("resize",H),window.addEventListener("orientationchange",()=>{st=performance.now(),ie=!1,oe=m?m.height:0,H()}),ct(),V.get("debug")==="1"){const e=document.createElement("div");e.style.cssText="position:fixed;left:4px;bottom:4px;z-index:60;max-width:calc(100% - 8px);padding:2px 5px;border-radius:4px;background:rgba(0,0,0,.72);color:#7bf0b0;pointer-events:none;white-space:pre-wrap;font:11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace",document.body.appendChild(e);const t=()=>{const n=window.visualViewport,o=getComputedStyle(document.body),i=["top","right","bottom","left"].map(a=>o.getPropertyValue(`--safe-${a}`).trim()||"0px").join(" / ");e.textContent=`vv ${Math.round(n?n.height:window.innerHeight)} @${Math.round(n?n.offsetTop:0)}  inner ${window.innerHeight}  screen ${window.screen.height}
+safe ${i}  fullscreen ${y?"on":"off"}
+app ${o.height} @${o.top}  padding ${o.padding}`};window.__zegDebugRender=t,t(),m&&m.addEventListener("resize",t),window.addEventListener("resize",t),document.addEventListener("fullscreenchange",t),document.addEventListener("webkitfullscreenchange",t)}M.addEventListener("click",()=>{v||!c||c.readyState!==WebSocket.OPEN||(M.disabled=!0,c.send(JSON.stringify({action:{action:{toggle_mouse_mode:{}},is_cli_client:!0}})))}),window.addEventListener("pagehide",()=>{const e=c;if(c=null,e)try{e.close()}catch{}}),C.addEventListener("click",ne),T.addEventListener("click",()=>{if(c&&c.readyState===WebSocket.OPEN)try{c.send(JSON.stringify({client_exited:{}}))}catch{}we("disconnected")}),Z.addEventListener("keydown",e=>{e.key==="Enter"&&ne()}),u("terminal-wrap").addEventListener("click",e=>{Rt(e.clientY)&&ue(!1)});const K=new URLSearchParams(location.search),at=new URLSearchParams(location.hash.slice(1)),se=K.get("session")||at.get("session")||"",re=at.get("token")||K.get("token")||"";se&&(p.value=se),$e(se),re&&(Z.value=re);const lt=/^\/user\/([a-z0-9][a-z0-9-]*[a-z0-9])(?:\/|$)/.exec(location.pathname);ht.textContent=lt&&!re?lt[1]:"session";const Kt=/^\/user\/[a-z0-9][a-z0-9-]*[a-z0-9](\/|$)/.test(location.pathname);if(se&&(re||Kt)){if(K.get("token")){K.delete("token");const e=K.toString();history.replaceState(null,"",location.pathname+(e?"?"+e:"")+location.hash)}ne()}else g("disconnected"),U("Open this page as <code>?session=&lt;name&gt;#token=&lt;token&gt;</code>, or fill the fields above. Get the token with <code>zeg --session &lt;name&gt; web --status</code>.");let D=[],xe=!1,b=-1;function Zt(e,t){if(e.length!==t.length)return!1;for(let n=0;n<e.length;n++)if(e[n]!==t[n])return!1;return!0}function Gt(e){if(!e)return D;const t=p.value.trim().toLowerCase();return t?D.filter(n=>n.toLowerCase().includes(t)):D}function Se(e){const t=Gt(e);if(d.replaceChildren(),t.length===0){const n=document.createElement("div");n.className="empty",n.textContent=D.length===0?"no session with web access":"no match",d.appendChild(n)}else for(const n of t){const o=document.createElement("div");o.className="item",o.setAttribute("role","option"),o.dataset.value=n,o.textContent=n,o.addEventListener("pointerdown",i=>i.preventDefault()),o.addEventListener("click",()=>ut(n)),d.appendChild(o)}b>=t.length&&(b=t.length-1),ke(),d.hidden||ce()}function ke(){d.querySelectorAll(".item").forEach((e,t)=>{e.classList.toggle("active",t===b)})}function ce(){const e=p.getBoundingClientRect(),t=document.body.getBoundingClientRect();d.style.left=`${e.left-t.left}px`,d.style.top=`${e.bottom-t.top+4}px`,d.style.width=`${e.width}px`}function Ee(){Se(!1),d.hidden=!1,p.setAttribute("aria-expanded","true"),ce(),ft()}function W(){d.hidden=!0,p.setAttribute("aria-expanded","false"),b=-1}function ut(e){p.value=e,W()}function ft(){xe||(xe=!0,fetch(`${ee()}/sessions`,{cache:"no-store"}).then(e=>e.ok?e.json():null).then(e=>{if(!e||!Array.isArray(e.sessions))return;const t=e.sessions.filter(n=>typeof n=="string");Zt(D,t)||(D=t,d.hidden||Se(!1))}).catch(()=>{}).finally(()=>{xe=!1}))}p.addEventListener("pointerdown",Ee),p.addEventListener("focus",Ee),p.addEventListener("input",()=>{d.hidden||(b=-1,Se(!0))}),p.addEventListener("keydown",e=>{const t=!d.hidden,n=()=>d.querySelectorAll(".item");if(e.key==="ArrowDown"){if(e.preventDefault(),!t){Ee();return}const o=n().length;o>0&&(b=(b+1)%o,ke())}else if(e.key==="ArrowUp"){if(!t)return;e.preventDefault();const o=n().length;o>0&&(b=(b-1+o)%o,ke())}else if(e.key==="Enter"){if(t&&b>=0){const o=n()[b],i=o&&o.dataset.value;if(i){e.preventDefault(),ut(i);return}}W(),ne()}else e.key==="Escape"&&t&&(e.preventDefault(),W())}),p.addEventListener("blur",()=>{setTimeout(W,100)}),document.addEventListener("pointerdown",e=>{!u("session-combo").contains(e.target)&&!d.contains(e.target)&&W()}),window.addEventListener("resize",()=>{d.hidden||ce()}),window.addEventListener("scroll",()=>{d.hidden||ce()},!0),ft(),Ie();
+  </script>
+</body>
+</html>

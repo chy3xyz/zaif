@@ -37,6 +37,21 @@ pub fn build(b: *std.Build) void {
         .root_module = agent_mod,
     });
     const run_tests = b.addRunArtifact(tests);
+
+    // The browser gateway (src/web) is a module of its own: it does not
+    // depend on the agent core, so it is tested on its own too.
+    const web_mod = b.createModule(.{
+        .root_source_file = b.path("src/web/mod.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    web_mod.link_libc = true;
+    const web_tests = b.addTest(.{
+        .root_module = web_mod,
+    });
+    const run_web_tests = b.addRunArtifact(web_tests);
+
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&run_tests.step);
+    test_step.dependOn(&run_web_tests.step);
 }
