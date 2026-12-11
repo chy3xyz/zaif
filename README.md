@@ -140,8 +140,10 @@ and multiple persona facets (DID-style identities) sharing one memory store.
   every later session, which is where the tokens are saved: no curl plus
   parsing, no re-deriving the same fetch. Install it with
   `install -m755 <autocli>/zig-out/bin/autocli ~/.local/bin/autocli` (Zig 0.17.1).
-- Planned: zaif lists the adapters you already wrote, so the model does not have
-  to ask for them; and a zcli bridge.
+- zaif lists the commands you already wrote, read from
+  `~/.autocli/adapters/<site>/<command>.yaml` (up to 20, the rest is left to
+  `autocli list`), so the model does not spend a call discovering them.
+- Planned: a zcli bridge.
 
 ## Configuration
 

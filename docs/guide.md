@@ -168,8 +168,13 @@ Memory stays plain files under the session directory, readable and portable.
   re-derived in a later session. autocli is a separate MIT project
   (https://github.com/chy3xyz/autocli); zaif does not bundle it.
 
-Planned: zaif lists the adapters you already wrote, so the model does not have
-to ask for them; and a zcli bridge.
+zaif lists the commands the agent already wrote, read from
+`~/.autocli/adapters/<site>/<command>.yaml`: up to 20 of them, and the note says
+to call one instead of writing a new adapter. That is one discovery call the
+model does not have to make. A flat `site_command.yaml` file is not listed
+(its site and command live inside the YAML); `autocli list` still shows it.
+
+Planned: a zcli bridge.
 
 ## Config reference
 

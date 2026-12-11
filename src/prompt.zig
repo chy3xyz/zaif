@@ -83,10 +83,90 @@ pub const autocli_note =
     "When a task needs a site without an adapter, write " ++
     "`~/.autocli/adapters/<site>/<command>.yaml` once and call it next time.\n";
 
-/// The note when autocli is installed, an empty string otherwise.
+/// How many of the agent's own commands the prompt lists. Every entry is paid
+/// for on every request, so the list is capped.
+pub const max_listed_commands: usize = 20;
+
+fn yamlStem(name: []const u8) ?[]const u8 {
+    if (std.mem.endsWith(u8, name, ".yaml")) return name[0 .. name.len - 5];
+    if (std.mem.endsWith(u8, name, ".yml")) return name[0 .. name.len - 4];
+    return null;
+}
+
+/// The "site command" pairs the agent already wrote, read from
+/// ~/.autocli/adapters/<site>/<command>.yaml (the layout the prompt tells it
+/// to use). One more than the cap is collected, so the note can say there is
+/// more. The caller owns the strings and the slice.
+pub fn collectAutocliCommands(alloc: std.mem.Allocator, io: Io) ![][]u8 {
+    const home = std.c.getenv("HOME") orelse return &.{};
+    const root = try std.fmt.allocPrint(alloc, "{s}/.autocli/adapters", .{std.mem.span(home)});
+    defer alloc.free(root);
+
+    var out: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (out.items) |item| alloc.free(item);
+        out.deinit(alloc);
+    }
+
+    var sites = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return &.{};
+    defer sites.close(io);
+    var site_it = sites.iterate();
+    while (site_it.next(io) catch null) |site| {
+        if (site.kind != .directory) continue;
+        if (site.name.len == 0 or site.name[0] == '.') continue;
+        {
+            var commands = sites.openDir(io, site.name, .{ .iterate = true }) catch continue;
+            defer commands.close(io);
+            var command_it = commands.iterate();
+            while (command_it.next(io) catch null) |command| {
+                if (command.kind != .file) continue;
+                const stem = yamlStem(command.name) orelse continue;
+                if (out.items.len >= max_listed_commands) break;
+                const pair = try std.fmt.allocPrint(alloc, "{s} {s}", .{ site.name, stem });
+                try out.append(alloc, pair);
+            }
+        }
+        if (out.items.len >= max_listed_commands) break;
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+pub fn freeAutocliCommands(alloc: std.mem.Allocator, commands: [][]u8) void {
+    for (commands) |item| alloc.free(item);
+    alloc.free(commands);
+}
+
+/// The line that lists the agent's own commands, or an empty string when it
+/// has not written any. Pure, so the shape and the cap are tested directly.
+pub fn renderAutocliCommands(alloc: std.mem.Allocator, commands: []const []const u8) ![]const u8 {
+    if (commands.len == 0) return alloc.dupe(u8, "");
+
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll("Commands already written here: ");
+    const shown = @min(commands.len, max_listed_commands);
+    for (commands[0..shown], 0..) |command, i| {
+        if (i > 0) try w.writeAll(", ");
+        try w.writeAll(command);
+    }
+    if (commands.len > shown) try w.writeAll(", and more in `autocli list`");
+    try w.writeAll(". Call one instead of writing a new adapter.\n");
+    return aw.toOwnedSlice();
+}
+
+/// The note when autocli is installed, an empty string otherwise. With the
+/// command installed, the agent's own commands ride along, so it does not
+/// have to spend a call discovering them.
 pub fn autocliNote(alloc: std.mem.Allocator, io: Io) ![]const u8 {
     if (!toolOnPath(alloc, io, "autocli")) return alloc.dupe(u8, "");
-    return alloc.dupe(u8, autocli_note);
+
+    const commands = try collectAutocliCommands(alloc, io);
+    defer freeAutocliCommands(alloc, commands);
+    const listed = try renderAutocliCommands(alloc, commands);
+    defer alloc.free(listed);
+
+    return std.fmt.allocPrint(alloc, "{s}{s}", .{ autocli_note, listed });
 }
 
 /// Cheap or small models: they get the list plus an explicit nudge towards it.
@@ -209,6 +289,28 @@ test "the autocli note says how to call it and where to add one" {
     try std.testing.expect(std.mem.indexOf(u8, autocli_note, "~/.autocli/adapters/") != null);
     // Paid for on every request: a longer note would cost more than it saves.
     try std.testing.expect(autocli_note.len < 420);
+}
+
+test "the agent's own commands are listed, capped and told to be reused" {
+    const alloc = std.testing.allocator;
+
+    const none = try renderAutocliCommands(alloc, &.{});
+    defer alloc.free(none);
+    try std.testing.expectEqualStrings("", none);
+
+    const two = try renderAutocliCommands(alloc, &.{ "mysite price", "hn top" });
+    defer alloc.free(two);
+    try std.testing.expect(std.mem.indexOf(u8, two, "mysite price, hn top") != null);
+    try std.testing.expect(std.mem.indexOf(u8, two, "instead of writing a new adapter") != null);
+
+    // One more than the cap: the first ones are listed, the rest is pointed at.
+    var many: [max_listed_commands + 1][]const u8 = undefined;
+    for (&many, 0..) |*slot, i| slot.* = if (i == 0) "first one" else "later one";
+    const capped = try renderAutocliCommands(alloc, &many);
+    defer alloc.free(capped);
+    try std.testing.expect(std.mem.indexOf(u8, capped, "and more in `autocli list`") != null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, capped, "first one"));
+    try std.testing.expectEqual(@as(usize, max_listed_commands - 1), std.mem.count(u8, capped, "later one"));
 }
 
 test "auto profile nudges cheap models only" {

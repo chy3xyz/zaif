@@ -1335,6 +1335,29 @@ def case_autocli(root):
     check("the prompt shows the structured output flag", "--format json" in text, text[-300:])
     check("the prompt says where to add an adapter of your own",
           "~/.autocli/adapters/" in text, text[-300:])
+    check("a machine without adapters lists no commands",
+          "Commands already written here" not in text, text[-300:])
+
+    # With adapters the agent wrote, the prompt lists them, so no call is needed
+    # to discover them.
+    home = os.path.join(root, "home-ac")
+    os.makedirs(os.path.join(home, ".autocli", "adapters", "mysite"), exist_ok=True)
+    with open(os.path.join(home, ".autocli", "adapters", "mysite", "price.yaml"), "w") as f:
+        f.write("site: mysite\nname: price\n")
+    with open(os.path.join(home, ".autocli", "adapters", "flat_site_cmd.yaml"), "w") as f:
+        f.write("site: flat\nname: cmd\n")
+
+    e = env.env()
+    e["HOME"] = home
+    proc = subprocess.run([ZAIF, "-p", "Say hello once more.", "--session", env.session, "--workdir", work],
+                          env=e, cwd=work, capture_output=True, text=True, timeout=90)
+    check("exit 0 with adapters on disk", proc.returncode == 0, proc.stderr[-300:])
+    text = body()
+    check("the prompt lists a command the agent wrote", "mysite price" in text, text[-300:])
+    check("the prompt says to call it instead of writing a new one",
+          "instead of writing a new adapter" in text, text[-300:])
+    check("a flat adapter file is not listed",
+          "flat_site_cmd" not in text and "flat cmd" not in text, text[-300:])
     return None
 
 
