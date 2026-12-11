@@ -434,12 +434,14 @@ test "zaif web store keeps the token directory private" {
     const loose = try std.fmt.allocPrint(std.testing.allocator, "{s}/loose", .{base});
     defer std.testing.allocator.free(loose);
     try tmp.dir.createDirPath(io, "loose");
-    var loose_dir = try std.Io.Dir.openDirAbsolute(io, loose, .{});
-    defer loose_dir.close(io);
-    try loose_dir.setPermissions(io, .fromMode(0o755));
+    // Path based on purpose: a directory handle can be O_PATH on Linux, where
+    // fchmod fails with EBADF.
+    const loose_z = try std.testing.allocator.dupeSentinel(u8, loose, 0);
+    defer std.testing.allocator.free(loose_z);
+    try std.testing.expectEqual(@as(c_int, 0), std.c.chmod(loose_z.ptr, 0o755));
 
     _ = try loadOrCreateSessionToken(io, std.testing.allocator, loose, "work");
-    const stat = try loose_dir.stat(io);
+    const stat = try std.Io.Dir.cwd().statFile(io, loose, .{});
     try std.testing.expectEqual(@as(u32, 0o700), stat.permissions.toMode() & 0o777);
 
     // A directory that does not exist yet, parents included.
