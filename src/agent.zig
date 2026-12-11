@@ -1585,12 +1585,13 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
     }
 
     if (!resumed) {
-        const prompt = opts.prompt orelse {
-            stderrPrint("zaif: no task: pass -p \"...\" (session {s} has no transcript yet)\n", .{opts.session_name});
-            return 1;
-        };
-        try pushUserItemWithImages(&ag, alloc, prompt, opts.images);
-        ag.meta.t0 = nowMs();
+        // No -p on a session that has never run: open the REPL anyway. It
+        // starts empty and writes nothing until the first line, so quitting
+        // leaves no transcript behind and the next run is still a new session.
+        if (opts.prompt) |prompt| {
+            try pushUserItemWithImages(&ag, alloc, prompt, opts.images);
+            ag.meta.t0 = nowMs();
+        }
     } else {
         if (opts.prompt) |p| try pushUserItemWithImages(&ag, alloc, p, opts.images);
         if (ag.meta.t0 == 0) ag.meta.t0 = nowMs();

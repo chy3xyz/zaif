@@ -24,6 +24,7 @@ testing kept regressing:
   session-perms  session files are owner-only; a lock that cannot be opened is not ignored
   big-output  a megabyte-sized command output is trimmed without reading it whole
   web        the browser gateway: page, assets, token gating, a terminal over a WebSocket
+  repl-new   a session that has never run opens the REPL instead of refusing
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [case ...]
 """
@@ -1240,6 +1241,35 @@ def case_web(root):
     return None
 
 
+def case_repl_new(root):
+    """A brand new session must open the REPL, not refuse with "no task"."""
+    print("repl-new")
+    env = Env(root, "repl-new")
+    work = os.path.join(root, "work-repl-new")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "repl-new", [{"kind": "text", "text": "hello from the model"}])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY")
+
+    quit_only = subprocess.run([ZAIF, "--session", "repl-new"], cwd=work, env=env.env(),
+                               input="/quit\n", capture_output=True, text=True, timeout=60)
+    check("a session that never ran opens the REPL",
+          quit_only.returncode == 0 and "interactive session" in quit_only.stdout,
+          (quit_only.stdout + quit_only.stderr)[-300:])
+    check("quitting without a task writes no transcript",
+          not os.path.exists(os.path.join(env.dir, "transcript.json")), env.dir)
+
+    first = subprocess.run([ZAIF, "--session", "repl-new"], cwd=work, env=env.env(),
+                           input="say hello\n/quit\n", capture_output=True, text=True, timeout=60)
+    check("the first line runs a turn",
+          first.returncode == 0 and "hello from the model" in first.stdout,
+          (first.stdout + first.stderr)[-300:])
+    check("that turn becomes the session transcript",
+          os.path.exists(os.path.join(env.dir, "transcript.json")), env.dir)
+    return None
+
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -1269,6 +1299,7 @@ CASES = {
     "session-perms": case_session_perms,
     "big-output": case_big_output,
     "web": case_web,
+    "repl-new": case_repl_new,
 }
 
 
