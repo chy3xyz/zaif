@@ -116,11 +116,13 @@ fn validateSession(session: []const u8) !void {
 fn ensureTokenDir(io: std.Io, token_dir: []const u8) !void {
     _ = try std.Io.Dir.cwd().createDirPathStatus(io, token_dir, .fromMode(0o700));
     if (builtin.os.tag == .windows) return;
-    var dir = std.Io.Dir.openDirAbsolute(io, token_dir, .{}) catch return;
-    defer dir.close(io);
-    const stat = dir.stat(io) catch return;
-    if (stat.permissions.toMode() & 0o077 == 0) return;
-    dir.setPermissions(io, .fromMode(0o700)) catch {};
+    // mkdir keeps the mode of a directory that already exists, so tighten it
+    // by path. Not through the directory handle: on Linux that handle can be
+    // O_PATH, and fchmod on it fails with EBADF (which std turns into a panic
+    // rather than an error).
+    const z = std.heap.c_allocator.dupeSentinel(u8, token_dir, 0) catch return;
+    defer std.heap.c_allocator.free(z);
+    _ = std.c.chmod(z.ptr, 0o700);
 }
 
 pub fn loadOrCreateSessionToken(
