@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  zaif web gateway as a launchd agent.
+
+    cp packaging/launchd/com.chy3xyz.zaif-web.plist ~/Library/LaunchAgents/
+    launchctl load -w ~/Library/LaunchAgents/com.chy3xyz.zaif-web.plist
+
+  The gateway serves plain HTTP on loopback; put a reverse proxy in front of
+  it before exposing it (see packaging/nginx/zaif-web.conf.example).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.chy3xyz.zaif-web</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/REPLACE_ME/.local/bin/zaif</string>
+    <string>web</string>
+    <string>--serve</string>
+    <string>--ip</string>
+    <string>127.0.0.1</string>
+    <string>--port</string>
+    <string>2010</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/zaif-web.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/zaif-web.log</string>
+</dict>
+</plist>

@@ -1,0 +1,54 @@
+# zaif web gateway behind nginx.
+#
+# The gateway listens on 127.0.0.1:2010 in plain HTTP; nginx terminates TLS
+# and forwards the WebSocket upgrade. Replace the host and the certificate
+# paths, then start the gateway with:
+#
+#   zaif web --serve --ip 127.0.0.1 --port 2010 --public-url https://zaif.example.com
+#
+# The token travels in the page URL, so this must be HTTPS in production.
+
+upstream zaif_web {
+    server 127.0.0.1:2010;
+    keepalive 4;
+}
+
+server {
+    listen 80;
+    server_name zaif.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name zaif.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/zaif.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/zaif.example.com/privkey.pem;
+
+    # The page and the assets are small and change with the binary.
+    location / {
+        proxy_pass http://zaif_web;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # The terminal: a long lived WebSocket, so no buffering and a long read
+    # timeout. The gateway drops a connection whose headers do not arrive in
+    # 10 seconds; this only has to cover an idle terminal.
+    location /ws/ {
+        proxy_pass http://zaif_web;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}

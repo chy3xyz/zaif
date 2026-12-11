@@ -1,0 +1,23 @@
+# zaif web gateway as a service.
+#
+#   install -Dm644 packaging/systemd/zaif-web.service \
+#       ~/.config/systemd/user/zaif-web.service
+#   systemctl --user enable --now zaif-web
+#
+# The gateway serves plain HTTP on loopback; put a reverse proxy in front of
+# it before exposing it (see packaging/nginx/zaif-web.conf.example).
+
+[Unit]
+Description=zaif browser gateway
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/zaif web --serve --ip 127.0.0.1 --port 2010
+Restart=on-failure
+RestartSec=2
+# The terminal runs the agent, which needs its provider key.
+EnvironmentFile=-%E/zaif/web.env
+
+[Install]
+WantedBy=default.target

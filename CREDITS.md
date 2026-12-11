@@ -14,8 +14,20 @@ and to everyone who tested the agent there.
 - Copyright (c) 2026 huahl
 - MIT License (the same terms as this repository; see LICENSE)
 
+The browser gateway under `src/web/` (the terminal page, the WebSocket and
+HTTP handling, the token files) was ported from zeg's `src/server/webgw/`.
+The behaviour and the tests are zeg's; the terminal behind it is now a PTY
+instead of zeg's session IPC.
+
 If you run zaif inside a zeg session, `zeg ai` launches it and `Ctrl+a`
 opens a REPL pane. Nothing in zaif requires zeg to run.
+
+## xterm.js
+
+The browser terminal embeds [xterm.js](https://github.com/xtermjs/xterm.js)
+(`src/web/assets/`), Copyright (c) 2014-2024 The xterm.js authors, MIT
+License. The files are vendored unmodified; see `THIRD_PARTY_NOTICES.md` and
+`LICENSES/MIT-xterm.txt`.
 
 ## FreeHand
 
@@ -29,5 +41,5 @@ is to the product design only.
 Zig (MIT) and the standard library. The zedit prototype in `tools/ai-tools/`
 also came from zeg and is MIT, same author.
 
-No third-party source is bundled in the zaif binary. If that changes, add the
-license text under `LICENSES/` and list the component here.
+Bundled third-party material is listed in `THIRD_PARTY_NOTICES.md`, with the
+licence texts under `LICENSES/`.

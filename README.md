@@ -4,14 +4,14 @@ A terminal-native personal agent with a persistent persona and a
 self-extending CLI.
 
 zaif lives where you already work: a shell, an SSH session, a pane in a
-terminal multiplexer, or the browser terminal of a host like zeg. It is a
+terminal multiplexer, or its own browser terminal. It is a
 person agent, not a chat box: one bash tool, a transcript it maintains itself,
 a memory that survives sessions, and a command surface that can grow while you
 use it.
 
 - **Terminal-native.** One Zig binary, no runtime. macOS and Linux, local or
-  over SSH; works inside a pane and from a phone browser when the host provides
-  one. The terminal is the UI, not a fallback.
+  over SSH; works inside a pane and from a phone browser through `zaif web`.
+  The terminal is the UI, not a fallback.
 - **FreeHand-style loop.** One tool (`bash -lc` in the workdir), an editable
   transcript, streaming SSE, a per-turn meter (context, tokens, cost), budgets,
   and sessions you can stop and continue. OpenAI-compatible and Anthropic
@@ -75,6 +75,29 @@ zaif --stats                             # spend across sessions
 | `zaif --list [--json]` | List sessions |
 | `zaif --stats [--json]` | Spend and token totals |
 | `zaif --rm NAME` | Delete a session |
+| `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
+| `zaif web --status` | Gateway address, per-session channel, attached browsers |
+| `zaif web --session NAME --up [--read-only]` | Enable the web channel of a session |
+| `zaif web --session NAME --down` / `zaif web --stop` | Disable it / stop the gateway |
+
+## Browser terminal
+
+`zaif web --serve` serves a terminal page (xterm.js, embedded in the binary,
+no CDN) and upgrades `/ws/<session>` to a WebSocket that carries a real PTY
+running zaif. A session is only reachable while it has a token (`--up`), a
+token can be read-only, and `--status` prints the link and how many browsers
+are attached.
+
+```sh
+zaif web --session dev --up
+zaif web --serve
+zaif web --status      # prints the page URL with the token
+```
+
+The gateway speaks plain HTTP and the token travels in the page URL: it binds
+loopback, warns when told to bind anything else, and expects a reverse proxy
+to terminate TLS. Templates are in `packaging/`; the security notes are in
+[docs/web.md](docs/web.md).
 
 ## Terminal host: zeg
 
