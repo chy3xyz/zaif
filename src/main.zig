@@ -7,7 +7,7 @@ const std = @import("std");
 const agent = @import("agent.zig");
 const web = @import("web/cli.zig");
 
-const version = "0.1.0";
+const version = "0.2.0";
 
 const Args = struct {
     prompt: ?[]const u8 = null,

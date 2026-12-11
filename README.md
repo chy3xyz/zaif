@@ -28,7 +28,7 @@ use it.
 
 ## Status
 
-zaif is young (0.1.0). The agent loop is mature enough for daily coding tasks;
+zaif is young (0.2.0). The agent loop is mature enough for daily coding tasks;
 the persona and self-extension parts are the direction of travel, not finished
 products.
 
