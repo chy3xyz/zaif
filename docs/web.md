@@ -63,10 +63,18 @@ reaches the program.
   gateway answers with `render` frames (and a `read_only` notice).
 
 The terminal is a PTY: the program inside sees a tty, the window size follows
-the browser, and closing the page stops the program. By default that program
-is `zaif --session NAME`, so the gateway needs the provider key in its
-environment (or a session `config.json` that names one); `--terminal-cmd` runs
-something else instead.
+the browsers, and the program is stopped when the last page closes. By default
+that program is `zaif --session NAME`, which opens the interactive session
+(a session that has never run starts empty and writes nothing until the first
+line); the gateway needs the provider key in its environment, or a session
+`config.json` that names one. `--terminal-cmd` runs something else instead.
+
+**One terminal per session, shared by every browser on it.** The first page
+starts the program; a page that joins later is given the last 64 KiB of output
+and then follows along, so a phone and a laptop can watch the same agent. What
+one browser types is seen by all of them, and the window size is the smallest
+of the attached browsers, so nobody loses columns. Read-only is a property of
+the session token, so every browser on a read-only session is read-only.
 
 ## Security
 

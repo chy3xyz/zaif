@@ -86,7 +86,8 @@ zaif --stats                             # spend across sessions
 no CDN) and upgrades `/ws/<session>` to a WebSocket that carries a real PTY
 running zaif. A session is only reachable while it has a token (`--up`), a
 token can be read-only, and `--status` prints the link and how many browsers
-are attached.
+are attached. Several browsers can watch the same session: they share one
+terminal, and a page that joins later is given the recent output.
 
 ```sh
 zaif web --session dev --up

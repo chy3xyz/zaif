@@ -17,8 +17,8 @@ const C = struct {
     extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
     extern "c" fn kill(pid: i32, sig: i32) i32;
     extern "c" fn ioctl(fd: i32, request: u64, ...) i32;
-    extern "c" fn execvp(file: [*:0]const u8, argv: [*]?[*:0]const u8) i32;
-    extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: i32) i32;
+    extern "c" fn execve(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) i32;
+    extern "c" fn access(path: [*:0]const u8, mode: c_uint) c_int;
     extern "c" fn waitpid(pid: i32, status: *i32, options: i32) i32;
     extern "c" fn sigfillset(set: *std.c.sigset_t) i32;
     extern "c" fn pthread_sigmask(how: i32, set: ?*const std.c.sigset_t, old: ?*std.c.sigset_t) i32;
@@ -33,6 +33,7 @@ const WNOHANG: i32 = 1;
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
 const SIG_UNBLOCK: i32 = 2;
+const X_OK: c_uint = 1;
 
 /// struct winsize: rows and columns, then the pixel size (unused).
 pub const Winsize = extern struct {
@@ -41,6 +42,88 @@ pub const Winsize = extern struct {
     xpixel: u16 = 0,
     ypixel: u16 = 0,
 };
+
+/// Everything the child needs, built before the fork. After forkpty() the
+/// child must not allocate: another thread of this process may be holding the
+/// allocator lock at that moment, and the child would deadlock in it. So the
+/// path lookup, the NUL terminated argv and the environment all happen here.
+const Prepared = struct {
+    path: [:0]u8,
+    args_buf: []u8,
+    argv: [:null]?[*:0]const u8,
+    envp: [:null]?[*:0]const u8,
+    term: [:0]u8,
+
+    fn deinit(self: Prepared, alloc: std.mem.Allocator) void {
+        alloc.free(self.path);
+        alloc.free(self.args_buf);
+        alloc.free(self.argv);
+        alloc.free(self.envp);
+        alloc.free(self.term);
+    }
+};
+
+fn resolveExecutable(alloc: std.mem.Allocator, argv0: []const u8) ![:0]u8 {
+    if (std.mem.indexOfScalar(u8, argv0, '/') != null) return alloc.dupeSentinel(u8, argv0, 0);
+
+    const path_env = if (std.c.getenv("PATH")) |p| std.mem.span(p) else "/usr/bin:/bin";
+    var dirs = std.mem.splitScalar(u8, path_env, ':');
+    while (dirs.next()) |dir| {
+        if (dir.len == 0) continue;
+        const candidate = try std.fmt.allocPrintSentinel(alloc, "{s}/{s}", .{ dir, argv0 }, 0);
+        if (C.access(candidate.ptr, X_OK) == 0) return candidate;
+        alloc.free(candidate);
+    }
+    return error.CommandNotFound;
+}
+
+fn prepare(alloc: std.mem.Allocator, argv: []const []const u8) !Prepared {
+    const path = try resolveExecutable(alloc, argv[0]);
+    errdefer alloc.free(path);
+
+    // argv: NUL terminated copies, plus the NULL the exec family wants.
+    var total: usize = 0;
+    for (argv) |arg| total += arg.len + 1;
+    const args_buf = try alloc.alloc(u8, total);
+    errdefer alloc.free(args_buf);
+    const args = try alloc.allocSentinel(?[*:0]const u8, argv.len + 1, null);
+    errdefer alloc.free(args);
+    var offset: usize = 0;
+    for (argv, 0..) |arg, i| {
+        @memcpy(args_buf[offset..][0..arg.len], arg);
+        args_buf[offset + arg.len] = 0;
+        args[i] = @ptrCast(args_buf[offset..].ptr);
+        offset += arg.len + 1;
+    }
+    args[argv.len] = null;
+
+    // The environment, with TERM set for the page's terminal.
+    const term = try alloc.dupeSentinel(u8, "TERM=xterm-256color", 0);
+    errdefer alloc.free(term);
+
+    var count: usize = 0;
+    while (std.c.environ[count]) |_| count += 1;
+    const envp = try alloc.allocSentinel(?[*:0]const u8, count + 2, null);
+    errdefer alloc.free(envp);
+    var used: usize = 0;
+    var i: usize = 0;
+    while (std.c.environ[i]) |entry| : (i += 1) {
+        if (std.mem.startsWith(u8, std.mem.span(entry), "TERM=")) continue;
+        envp[used] = entry;
+        used += 1;
+    }
+    envp[used] = term.ptr;
+    used += 1;
+    envp[used] = null;
+
+    return .{
+        .path = path,
+        .args_buf = args_buf,
+        .argv = args,
+        .envp = envp,
+        .term = term,
+    };
+}
 
 pub const Pty = struct {
     /// The master side: read what the child wrote, write what the user typed.
@@ -51,23 +134,8 @@ pub const Pty = struct {
     pub fn start(alloc: std.mem.Allocator, argv: []const []const u8, cols: u16, rows: u16) !Pty {
         if (argv.len == 0) return error.NoCommand;
 
-        // One buffer for the NUL terminated copies, one for the argv array.
-        // execvp wants a NULL terminated array, so it gets one slot more.
-        var total: usize = 0;
-        for (argv) |arg| total += arg.len + 1;
-        const buf = try alloc.alloc(u8, total);
-        defer alloc.free(buf);
-        const argv_z = try alloc.alloc(?[*:0]const u8, argv.len + 1);
-        defer alloc.free(argv_z);
-
-        var offset: usize = 0;
-        for (argv, 0..) |arg, i| {
-            @memcpy(buf[offset..][0..arg.len], arg);
-            buf[offset + arg.len] = 0;
-            argv_z[i] = @ptrCast(buf[offset..].ptr);
-            offset += arg.len + 1;
-        }
-        argv_z[argv.len] = null;
+        const prepared = try prepare(alloc, argv);
+        defer prepared.deinit(alloc);
 
         var master: i32 = -1;
         const ws = Winsize{ .row = rows, .col = cols };
@@ -75,12 +143,11 @@ pub const Pty = struct {
         if (pid < 0) return error.ForkFailed;
 
         if (pid == 0) {
-            // Child: nothing here allocates or returns.
+            // Child: syscalls only, nothing that allocates.
             var all: std.c.sigset_t = undefined;
             _ = C.sigfillset(&all);
             _ = C.pthread_sigmask(SIG_UNBLOCK, &all, null);
-            _ = C.setenv("TERM", "xterm-256color", 1);
-            _ = C.execvp(argv_z[0].?, argv_z.ptr);
+            _ = C.execve(prepared.path.ptr, prepared.argv.ptr, prepared.envp.ptr);
             C._exit(127);
         }
 
@@ -159,6 +226,27 @@ test "zaif web pty runs a command and reports its output" {
     try std.testing.expect(std.mem.indexOf(u8, buf[0..n], "PTY_OK") != null);
 }
 
+test "zaif web pty finds a command on PATH" {
+    const alloc = std.testing.allocator;
+    // No slash: the parent resolves it through PATH, so the child never has to.
+    const pty = try Pty.start(alloc, &.{ "sh", "-c", "printf PATH_OK" }, 80, 24);
+    var buf: [256]u8 = undefined;
+    const n = readUntil(pty, &buf, "PATH_OK");
+    pty.closeMaster();
+    pty.signal();
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..n], "PATH_OK") != null);
+}
+
+test "zaif web pty gives the child a terminal environment" {
+    const alloc = std.testing.allocator;
+    const pty = try Pty.start(alloc, &.{ "/bin/sh", "-c", "printf '%s' \"$TERM\"" }, 80, 24);
+    var buf: [256]u8 = undefined;
+    const n = readUntil(pty, &buf, "xterm-256color");
+    pty.closeMaster();
+    pty.signal();
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..n], "xterm-256color") != null);
+}
+
 test "zaif web pty delivers what is written to the child" {
     const alloc = std.testing.allocator;
     // cat stays alive, so the read side must stop on the needle and not wait
@@ -189,4 +277,9 @@ test "zaif web pty survives a resize and stops when signalled" {
 test "zaif web pty refuses an empty command" {
     const alloc = std.testing.allocator;
     try std.testing.expectError(error.NoCommand, Pty.start(alloc, &.{}, 80, 24));
+}
+
+test "zaif web pty reports a command that is not there" {
+    const alloc = std.testing.allocator;
+    try std.testing.expectError(error.CommandNotFound, Pty.start(alloc, &.{"zaif-no-such-command"}, 80, 24));
 }

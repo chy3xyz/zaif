@@ -15,6 +15,7 @@ const listener_mod = @import("listener.zig");
 const protocol = @import("protocol.zig");
 const pty_mod = @import("pty.zig");
 const store = @import("store.zig");
+const terminal = @import("terminal.zig");
 const utf8 = @import("utf8.zig");
 const ws = @import("ws.zig");
 
@@ -64,6 +65,8 @@ pub const Gateway = struct {
     base_path: []const u8 = "",
     max_connections: u32 = 0,
     argv: []const []const u8 = &.{},
+    /// The terminals the browsers share, one per session.
+    hub: ?terminal.Hub = null,
     /// The address actually bound, so --status can advertise it.
     bind: [64]u8 = undefined,
     bind_len: usize = 0,
@@ -102,6 +105,7 @@ pub const Gateway = struct {
         self.base_path = options.base_path;
         self.max_connections = options.max_connections;
         self.argv = options.argv;
+        self.hub = terminal.Hub.init(self.io, self.alloc, options.argv);
 
         const bind = try normaliseIp(options.ip);
         if (bind.len > self.bind.len) return error.BadIp;
@@ -121,6 +125,13 @@ pub const Gateway = struct {
         self.closing.store(true, .release);
         if (self.listener) |*l| l.stop();
         self.listener = null;
+
+        // listener.stop() joined every connection thread, so no attachment is
+        // left and the terminals they shared can go now.
+        if (self.hub) |*hub| {
+            hub.deinit();
+            self.hub = null;
+        }
 
         // listener.stop() joined every connection thread, so nothing can be
         // counting any more: drop the counts and leave an empty mirror behind
@@ -380,11 +391,15 @@ pub const Gateway = struct {
         w.interface.writeAll(response) catch return;
         w.interface.flush() catch return;
 
-        try self.serveTerminal(req, raw, stream, session, token);
+        // A browser that stops reading must not stall the shared terminal.
+        terminal.setSendTimeout(stream);
+        try self.serveBrowser(req, raw, stream, session, token);
     }
 
-    /// Browser to terminal, and terminal to browser on a thread of its own.
-    fn serveTerminal(
+    /// One browser: read what the page sends and hand it to the session's
+    /// terminal. The terminal is shared, so several browsers can watch and
+    /// type into the same program (see terminal.zig).
+    fn serveBrowser(
         self: *Gateway,
         req: http.Request,
         raw: []u8,
@@ -403,14 +418,10 @@ pub const Gateway = struct {
         defer reader.deinit(self.alloc);
         if (req.header_len <= raw.len) reader.prime(raw[req.header_len..]);
 
-        var term: ?pty_mod.Pty = null;
-        var reader_thread: ?std.Thread = null;
-        defer {
-            // Stopping the child makes the reader thread's read return, which
-            // is what lets it close the master descriptor.
-            if (term) |t| t.signal();
-            if (reader_thread) |t| t.join();
-        }
+        const hub = if (self.hub) |*h| h else return error.NoTerminals;
+
+        var attachment: ?*terminal.Attachment = null;
+        defer if (attachment) |a| a.close();
 
         while (true) {
             const maybe = reader.next() catch break;
@@ -426,8 +437,12 @@ pub const Gateway = struct {
 
                     if (message.attach_client) |att| {
                         const size = att.cli_assets.terminal_window_size.clamped();
-                        if (term == null) {
-                            const started = self.startTerminal(session, size) orelse {
+                        const wanted: terminal.Size = .{
+                            .cols = @intCast(size.cols),
+                            .rows = @intCast(size.rows),
+                        };
+                        if (attachment == null) {
+                            attachment = hub.attach(session, stream, wanted) catch {
                                 const lines = [_][]const u8{"zaif: cannot start a terminal for this session"};
                                 const text = try std.json.Stringify.valueAlloc(
                                     self.alloc,
@@ -438,37 +453,24 @@ pub const Gateway = struct {
                                 writer.writeFrame(.text, text) catch {};
                                 break;
                             };
-                            term = started;
-                            const args = TerminalArgs{
-                                .io = self.io,
-                                .alloc = self.alloc,
-                                .pty = started,
-                                .stream = stream,
-                            };
-                            reader_thread = std.Thread.spawn(.{}, terminalToBrowser, .{args}) catch {
-                                started.signal();
-                                started.closeMaster();
-                                term = null;
-                                break;
-                            };
                         } else {
-                            term.?.resize(@intCast(size.cols), @intCast(size.rows));
+                            attachment.?.resize(wanted);
                         }
                     } else if (message.terminal_resize) |resize| {
-                        if (term) |t| {
+                        if (attachment) |a| {
                             const size = resize.new_size.clamped();
-                            t.resize(@intCast(size.cols), @intCast(size.rows));
+                            a.resize(.{ .cols = @intCast(size.cols), .rows = @intCast(size.rows) });
                         }
                     } else if (message.action) |action| {
-                        if (term) |t| {
-                            if (action.action.write) |write| t.write(write.bytes);
-                            if (action.action.paste) |paste| t.write(paste.chars);
+                        if (attachment) |a| {
+                            if (action.action.write) |write| a.input(write.bytes);
+                            if (action.action.paste) |paste| a.input(paste.chars);
                         }
                     } else if (message.key != null) {
-                        if (term) |t| {
+                        if (attachment) |a| {
                             const bytes = protocol.keyBytes(self.alloc, message) catch continue;
                             defer self.alloc.free(bytes);
-                            t.write(bytes);
+                            a.input(bytes);
                         }
                     } else if (message.client_exited != null) {
                         break;
@@ -478,29 +480,6 @@ pub const Gateway = struct {
                 else => {},
             }
         }
-
-        // Stop the terminal first so the reader thread's read returns, then
-        // join it: the stream must have one writer at a time.
-        if (term) |t| t.signal();
-        if (reader_thread) |t| t.join();
-        term = null;
-        reader_thread = null;
-
-        writer.writeFrame(.close, &.{}) catch {};
-    }
-
-    /// The command the terminal runs: the configured argv, or this binary
-    /// bound to the session name.
-    fn startTerminal(self: *Gateway, session: []const u8, size: protocol.Size) ?pty_mod.Pty {
-        const cols: u16 = @intCast(size.cols);
-        const rows: u16 = @intCast(size.rows);
-        if (self.argv.len > 0) {
-            return pty_mod.Pty.start(self.alloc, self.argv, cols, rows) catch null;
-        }
-        var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const exe_len = std.process.executablePath(self.io, &exe_buf) catch return null;
-        const argv = [_][]const u8{ exe_buf[0..exe_len], "--session", session };
-        return pty_mod.Pty.start(self.alloc, &argv, cols, rows) catch null;
     }
 
     fn stripBase(self: *Gateway, path: []const u8) ?[]const u8 {
@@ -513,54 +492,6 @@ pub const Gateway = struct {
         return rest;
     }
 };
-
-const TerminalArgs = struct {
-    io: std.Io,
-    alloc: std.mem.Allocator,
-    pty: pty_mod.Pty,
-    stream: *std.Io.net.Stream,
-};
-
-/// Terminal to browser: whatever the program wrote becomes render frames.
-/// This thread owns the master descriptor and closes it when the program is
-/// gone, then wakes the browser side so the whole connection unwinds.
-fn terminalToBrowser(args: TerminalArgs) void {
-    var writer = bridge.FrameWriter.init(args.alloc, args.io, args.stream, bridge.max_ws_payload) catch {
-        args.pty.closeMaster();
-        args.stream.shutdown(args.io, .both) catch {};
-        return;
-    };
-    defer writer.deinit(args.alloc);
-
-    var text = utf8.Stream{};
-    var buf: [8192]u8 = undefined;
-    while (true) {
-        const n = args.pty.read(&buf);
-        if (n == 0) break;
-        const ready = text.take(args.alloc, buf[0..n]) catch break;
-        if (ready.len == 0) {
-            args.alloc.free(ready);
-            continue;
-        }
-        const frame = std.json.Stringify.valueAlloc(
-            args.alloc,
-            RenderMsg{ .render = .{ .content = ready } },
-            .{},
-        ) catch {
-            args.alloc.free(ready);
-            break;
-        };
-        args.alloc.free(ready);
-        writer.writeFrame(.text, frame) catch {
-            args.alloc.free(frame);
-            break;
-        };
-        args.alloc.free(frame);
-    }
-
-    args.pty.closeMaster();
-    args.stream.shutdown(args.io, .both) catch {};
-}
 
 fn respond(io: std.Io, stream: *std.Io.net.Stream, status: u16, body: []const u8) !void {
     var out: [1024]u8 = undefined;

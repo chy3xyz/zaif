@@ -18,6 +18,7 @@
 //!   gateway.zig   the HTTP surface and the WebSocket terminal
 //!   serve.zig     process level: run a gateway, read its state, tokens
 //!   cli.zig       "zaif web": --serve / --stop / --status / --up / --down
+//!   terminal.zig  one PTY per session, shared by every browser attached
 
 const std = @import("std");
 
@@ -35,6 +36,7 @@ pub const paths = @import("paths.zig");
 pub const gateway = @import("gateway.zig");
 pub const serve = @import("serve.zig");
 pub const cli = @import("cli.zig");
+pub const terminal = @import("terminal.zig");
 
 // Force test block inclusion from every module (Zig only collects the test
 // blocks of a root file and the files it reaches from one).
@@ -53,4 +55,5 @@ comptime {
     _ = @import("gateway.zig");
     _ = @import("serve.zig");
     _ = @import("cli.zig");
+    _ = @import("terminal.zig");
 }

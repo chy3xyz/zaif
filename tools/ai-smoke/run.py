@@ -1207,6 +1207,24 @@ def case_web(root):
         check("--status reports the attached browser", "attached: 1 browser" in status_out, status_out)
 
         ws.send({"terminal_resize": {"new_size": {"cols": 100, "rows": 30}}})
+
+        # A second browser joins the same terminal: it is given the recent
+        # output, it is counted, and what it types is seen by the first one.
+        second = web_client.WsClient(port, "/ws/demo?token=" + token)
+        second.send({"attach_client": {"cli_assets": {"terminal_window_size": {"cols": 100, "rows": 30}},
+                                       "is_web_client": True}})
+        replay = second.read_until("WEB_MARKER", 5)
+        check("a browser that joins later is given the recent output",
+              "WEB_MARKER" in replay, replay[-200:])
+
+        both = cli("--status").stdout
+        check("--status counts both browsers", "attached: 2 browsers" in both, both)
+
+        second.send({"action": {"action": {"write": {"bytes": "FROM_SECOND\n"}}}})
+        seen = ws.read_until("FROM_SECOND", 5)
+        check("what the second browser types is seen by the first",
+              "FROM_SECOND" in seen, seen[-200:])
+        second.close()
         ws.close()
 
         # A read-only token attaches and is told so, but its input never
@@ -1254,8 +1272,11 @@ def case_repl_new(root):
 
     quit_only = subprocess.run([ZAIF, "--session", "repl-new"], cwd=work, env=env.env(),
                                input="/quit\n", capture_output=True, text=True, timeout=60)
+    # The banner goes to stderr; the prompt itself goes to stdout.
     check("a session that never ran opens the REPL",
-          quit_only.returncode == 0 and "interactive session" in quit_only.stdout,
+          quit_only.returncode == 0
+          and "interactive session" in (quit_only.stdout + quit_only.stderr)
+          and "zaif>" in quit_only.stdout,
           (quit_only.stdout + quit_only.stderr)[-300:])
     check("quitting without a task writes no transcript",
           not os.path.exists(os.path.join(env.dir, "transcript.json")), env.dir)
