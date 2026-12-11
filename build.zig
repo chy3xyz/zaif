@@ -51,7 +51,21 @@ pub fn build(b: *std.Build) void {
     });
     const run_web_tests = b.addRunArtifact(web_tests);
 
+    // The CLI (src/main.zig) parses the command line in a function the tests
+    // can call, so it gets a test root of its own.
+    const cli_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    cli_mod.link_libc = true;
+    const cli_tests = b.addTest(.{
+        .root_module = cli_mod,
+    });
+    const run_cli_tests = b.addRunArtifact(cli_tests);
+
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(&run_web_tests.step);
+    test_step.dependOn(&run_cli_tests.step);
 }

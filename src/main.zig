@@ -21,6 +21,7 @@ const Args = struct {
     stats: bool = false,
     json: bool = false,
     help: bool = false,
+    version: bool = false,
     images: std.ArrayListUnmanaged([]const u8) = .empty,
 
     // "zaif web ...": the browser gateway.
@@ -39,34 +40,56 @@ const Args = struct {
     web_terminal_cmd: ?[]const u8 = null,
 };
 
-pub fn main(minimal: std.process.Init.Minimal) !void {
-    const alloc = std.heap.c_allocator;
+pub const ParseError = error{ UnknownOption, MissingValue, BadPort, BadCost, BadConnections, OutOfMemory };
 
-    var args_iter = std.process.Args.Iterator.init(minimal.args);
-    defer args_iter.deinit();
-    _ = args_iter.next() orelse "zaif";
+/// What the parser was looking at when it gave up, for the CLI message.
+pub const ParseFailure = struct {
+    option: []const u8 = "",
+    value: []const u8 = "",
+};
 
+/// The value that follows an option, or error.MissingValue with the option
+/// recorded in "failure".
+fn optionValue(
+    argv: []const []const u8,
+    i: *usize,
+    option: []const u8,
+    failure: *ParseFailure,
+) ParseError![]const u8 {
+    failure.option = option;
+    if (i.* + 1 >= argv.len) return error.MissingValue;
+    i.* += 1;
+    failure.value = argv[i.*];
+    return argv[i.*];
+}
+
+/// Parse the command line without argv[0]. The caller reports the failure, so
+/// the same parser serves the CLI and its tests.
+pub fn parseArgs(
+    alloc: std.mem.Allocator,
+    argv: []const []const u8,
+    failure: *ParseFailure,
+) ParseError!Args {
     var args: Args = .{};
-    while (args_iter.next()) |arg| {
+    var i: usize = 0;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
         if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--prompt")) {
-            args.prompt = args_iter.next() orelse return missingValue("--prompt");
+            args.prompt = try optionValue(argv, &i, "--prompt", failure);
         } else if (std.mem.eql(u8, arg, "--session")) {
-            args.session = args_iter.next() orelse return missingValue("--session");
+            args.session = try optionValue(argv, &i, "--session", failure);
         } else if (std.mem.eql(u8, arg, "--model")) {
-            args.model = args_iter.next() orelse return missingValue("--model");
+            args.model = try optionValue(argv, &i, "--model", failure);
         } else if (std.mem.eql(u8, arg, "--workdir")) {
-            args.workdir = args_iter.next() orelse return missingValue("--workdir");
+            args.workdir = try optionValue(argv, &i, "--workdir", failure);
         } else if (std.mem.eql(u8, arg, "--max-cost")) {
-            const v = args_iter.next() orelse return missingValue("--max-cost");
-            args.max_cost = std.fmt.parseFloat(f64, v) catch {
-                std.debug.print("zaif: --max-cost needs a number in USD (got '{s}')\n", .{v});
-                std.process.exit(2);
-            };
+            const v = try optionValue(argv, &i, "--max-cost", failure);
+            args.max_cost = std.fmt.parseFloat(f64, v) catch return error.BadCost;
         } else if (std.mem.eql(u8, arg, "-i") or std.mem.eql(u8, arg, "--image")) {
-            const img = args_iter.next() orelse return missingValue("--image");
+            const img = try optionValue(argv, &i, "--image", failure);
             args.images.append(alloc, img) catch return error.OutOfMemory;
         } else if (std.mem.eql(u8, arg, "--rm")) {
-            args.rm = args_iter.next() orelse return missingValue("--rm");
+            args.rm = try optionValue(argv, &i, "--rm", failure);
         } else if (std.mem.eql(u8, arg, "--no-project")) {
             args.no_project = true;
         } else if (std.mem.eql(u8, arg, "--list")) {
@@ -95,35 +118,64 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         } else if (std.mem.eql(u8, arg, "--read-only")) {
             args.web_read_only = true;
         } else if (std.mem.eql(u8, arg, "--ip")) {
-            args.web_ip = args_iter.next() orelse return missingValue("--ip");
+            args.web_ip = try optionValue(argv, &i, "--ip", failure);
         } else if (std.mem.eql(u8, arg, "--port")) {
-            const v = args_iter.next() orelse return missingValue("--port");
-            args.web_port = web.parsePort(v) orelse {
-                std.debug.print("zaif: --port needs a number from 1 to 65535 (got '{s}')\n", .{v});
-                std.process.exit(2);
-            };
+            const v = try optionValue(argv, &i, "--port", failure);
+            args.web_port = web.parsePort(v) orelse return error.BadPort;
         } else if (std.mem.eql(u8, arg, "--public-url")) {
-            args.web_public_url = args_iter.next() orelse return missingValue("--public-url");
+            args.web_public_url = try optionValue(argv, &i, "--public-url", failure);
         } else if (std.mem.eql(u8, arg, "--base-path")) {
-            args.web_base_path = args_iter.next() orelse return missingValue("--base-path");
+            args.web_base_path = try optionValue(argv, &i, "--base-path", failure);
         } else if (std.mem.eql(u8, arg, "--terminal-cmd")) {
-            args.web_terminal_cmd = args_iter.next() orelse return missingValue("--terminal-cmd");
+            args.web_terminal_cmd = try optionValue(argv, &i, "--terminal-cmd", failure);
         } else if (std.mem.eql(u8, arg, "--max-connections")) {
-            const v = args_iter.next() orelse return missingValue("--max-connections");
-            args.web_max_connections = std.fmt.parseInt(u32, v, 10) catch {
-                std.debug.print("zaif: --max-connections needs a number (got '{s}')\n", .{v});
-                std.process.exit(2);
-            };
+            const v = try optionValue(argv, &i, "--max-connections", failure);
+            args.web_max_connections = std.fmt.parseInt(u32, v, 10) catch return error.BadConnections;
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             args.help = true;
         } else if (std.mem.eql(u8, arg, "-V") or std.mem.eql(u8, arg, "--version")) {
-            stdoutPrint("zaif {s}\n", .{version});
-            return;
+            args.version = true;
         } else {
-            std.debug.print("zaif: unknown option: {s}\n", .{arg});
-            std.debug.print("Try 'zaif --help'.\n", .{});
-            std.process.exit(2);
+            failure.option = arg;
+            return error.UnknownOption;
         }
+    }
+    return args;
+}
+
+fn printParseFailure(err: ParseError, failure: ParseFailure) void {
+    switch (err) {
+        error.UnknownOption => {
+            std.debug.print("zaif: unknown option: {s}\n", .{failure.option});
+            std.debug.print("Try 'zaif --help'.\n", .{});
+        },
+        error.MissingValue => std.debug.print("zaif: {s} requires a value\n", .{failure.option}),
+        error.BadPort => std.debug.print("zaif: --port needs a number from 1 to 65535 (got '{s}')\n", .{failure.value}),
+        error.BadCost => std.debug.print("zaif: --max-cost needs a number in USD (got '{s}')\n", .{failure.value}),
+        error.BadConnections => std.debug.print("zaif: --max-connections needs a number (got '{s}')\n", .{failure.value}),
+        error.OutOfMemory => std.debug.print("zaif: out of memory\n", .{}),
+    }
+}
+
+pub fn main(minimal: std.process.Init.Minimal) !void {
+    const alloc = std.heap.c_allocator;
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(alloc);
+    var args_iter = std.process.Args.Iterator.init(minimal.args);
+    defer args_iter.deinit();
+    _ = args_iter.next() orelse "zaif";
+    while (args_iter.next()) |arg| argv.append(alloc, arg) catch return error.OutOfMemory;
+
+    var failure: ParseFailure = .{};
+    const args = parseArgs(alloc, argv.items, &failure) catch |err| {
+        printParseFailure(err, failure);
+        std.process.exit(2);
+    };
+
+    if (args.version) {
+        stdoutPrint("zaif {s}\n", .{version});
+        return;
     }
 
     if (args.help) {
@@ -227,11 +279,6 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         std.process.exit(1);
     };
     std.process.exit(code);
-}
-
-fn missingValue(opt: []const u8) noreturn {
-    std.debug.print("zaif: {s} requires a value\n", .{opt});
-    std.process.exit(2);
 }
 
 fn printHelp() void {
@@ -397,4 +444,79 @@ fn stdoutPrint(comptime fmt: []const u8, args: anytype) void {
         if (n <= 0) return;
         written += @as(usize, @intCast(n));
     }
+}
+
+test "zaif main parses a task run" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+    var args = try parseArgs(
+        alloc,
+        &.{ "-p", "fix the failing test", "--session", "dev", "--max-cost", "1.5", "-i", "a.png", "-i", "b.png" },
+        &failure,
+    );
+    defer args.images.deinit(alloc);
+    try std.testing.expectEqualStrings("fix the failing test", args.prompt.?);
+    try std.testing.expectEqualStrings("dev", args.session);
+    try std.testing.expectEqual(@as(?f64, 1.5), args.max_cost);
+    try std.testing.expectEqual(@as(usize, 2), args.images.items.len);
+    try std.testing.expect(!args.web);
+    try std.testing.expect(!args.help);
+}
+
+test "zaif main parses the web flags" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+    var args = try parseArgs(
+        alloc,
+        &.{ "web", "--serve", "--ip", "0.0.0.0", "--port", "2019", "--public-url", "https://x.example", "--base-path", "/zaif", "--max-connections", "4", "--terminal-cmd", "/bin/cat" },
+        &failure,
+    );
+    defer args.images.deinit(alloc);
+    try std.testing.expect(args.web);
+    try std.testing.expect(args.web_serve);
+    try std.testing.expectEqualStrings("0.0.0.0", args.web_ip.?);
+    try std.testing.expectEqual(@as(?u16, 2019), args.web_port);
+    try std.testing.expectEqualStrings("https://x.example", args.web_public_url.?);
+    try std.testing.expectEqualStrings("/zaif", args.web_base_path.?);
+    try std.testing.expectEqual(@as(?u32, 4), args.web_max_connections);
+    try std.testing.expectEqualStrings("/bin/cat", args.web_terminal_cmd.?);
+
+    var up = try parseArgs(alloc, &.{ "--session", "dev", "--up", "--read-only" }, &failure);
+    defer up.images.deinit(alloc);
+    try std.testing.expect(up.web);
+    try std.testing.expect(up.web_up);
+    try std.testing.expect(up.web_read_only);
+    try std.testing.expectEqualStrings("dev", up.session);
+}
+
+test "zaif main rejects what it cannot use" {
+    const alloc = std.testing.allocator;
+
+    var failure: ParseFailure = .{};
+    try std.testing.expectError(error.UnknownOption, parseArgs(alloc, &.{"--nope"}, &failure));
+    try std.testing.expectEqualStrings("--nope", failure.option);
+
+    failure = .{};
+    try std.testing.expectError(error.MissingValue, parseArgs(alloc, &.{"--session"}, &failure));
+    try std.testing.expectEqualStrings("--session", failure.option);
+
+    failure = .{};
+    try std.testing.expectError(error.BadPort, parseArgs(alloc, &.{ "web", "--port", "http" }, &failure));
+    try std.testing.expectEqualStrings("http", failure.value);
+
+    failure = .{};
+    try std.testing.expectError(error.BadCost, parseArgs(alloc, &.{ "--max-cost", "lots" }, &failure));
+
+    failure = .{};
+    try std.testing.expectError(error.BadConnections, parseArgs(alloc, &.{ "web", "--max-connections", "-1" }, &failure));
+}
+
+test "zaif main keeps the defaults when nothing is given" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+    var args = try parseArgs(alloc, &.{}, &failure);
+    defer args.images.deinit(alloc);
+    try std.testing.expectEqualStrings("default", args.session);
+    try std.testing.expect(args.prompt == null);
+    try std.testing.expect(!args.web);
 }
