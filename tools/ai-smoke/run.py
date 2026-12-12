@@ -27,7 +27,7 @@ testing kept regressing:
   repl-new   a session that has never run opens the REPL instead of refusing
   autocli    the prompt teaches autocli only when it is installed
 
-Usage: python3 tools/ai-smoke/run.py [--keep] [case ...]
+Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
 import json
 import os
@@ -38,6 +38,29 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+class CaseTimeout(Exception):
+    """A case ran longer than the watchdog allows."""
+
+
+def _on_alarm(signum, frame):
+    raise CaseTimeout("watchdog")
+
+
+def run_case(fn, root, seconds):
+    """Run one case with a deadline.
+
+    A case that hangs would otherwise hold a CI runner for hours; the alarm
+    interrupts the blocking call, and the caller reports which case it was.
+    """
+    previous = signal.signal(signal.SIGALRM, _on_alarm)
+    signal.alarm(seconds)
+    try:
+        return fn(root)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 import web_client
 
@@ -1396,6 +1419,17 @@ CASES = {
 
 
 def main():
+    # Line buffered, so a hung case is visible in a CI log instead of sitting
+    # in a buffer nobody can see.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except AttributeError:
+        pass
+
+    seconds = 300
+    for arg in sys.argv[1:]:
+        if arg.startswith("--case-timeout="):
+            seconds = int(arg.split("=", 1)[1])
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     keep = "--keep" in sys.argv
     wanted = args or (list(CASES) + ["elapsed"])
@@ -1407,18 +1441,23 @@ def main():
     try:
         basic_env = None
         for name in wanted:
-            if name == "elapsed":
-                if basic_env is None:
-                    print("elapsed (skipped: needs basic)")
-                    continue
-                case_elapsed(root, basic_env)
-            elif name in CASES:
-                result = CASES[name](root)
-                if name == "basic":
-                    basic_env = result
-            else:
-                print("unknown case: %s" % name)
+            try:
+                if name == "elapsed":
+                    if basic_env is None:
+                        print("elapsed (skipped: needs basic)")
+                        continue
+                    case_elapsed(root, basic_env)
+                elif name in CASES:
+                    result = run_case(CASES[name], root, seconds)
+                    if name == "basic":
+                        basic_env = result
+                else:
+                    print("unknown case: %s" % name)
+                    failures.append(name)
+            except CaseTimeout:
+                print("  FAIL %s did not finish within %ds; stopping here" % (name, seconds))
                 failures.append(name)
+                break
     finally:
         for proc in servers:
             proc.terminate()
