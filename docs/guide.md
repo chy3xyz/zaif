@@ -404,6 +404,70 @@ back to buffered mode otherwise. A streaming request rejected with 4xx/5xx
 falls back automatically; a mid-stream rejection surfaces as an error and the
 turn is retried buffered.
 
+Both providers connect through a bounded probe (src/probe.zig): the resolved
+addresses are tried with non-blocking connects under one deadline and the
+request is opened on the one that answered. std.http.Client has no connect
+timeout of its own, so without this a blackholed route parks a turn for the
+kernel's full connect timeout. A loopback address is used directly, because a
+local connect cannot blackhole.
+
+### The queue provider
+
+A session with provider set to queue sends no API request at all. Each turn is
+written to api_base (a directory) as <id>.request.json — model, system prompt,
+transcript items and the bash tool spec — and zaif waits for <id>.reply.json
+(queue_timeout_s, default 900). The reply is an ordinary OpenAI
+chat-completions body, so a local agent with tools (a coding agent, a script, a
+person) answers the queue and a turn costs no API tokens:
+
+    {"choices":[{"message":{"content":"...","tool_calls":[
+      {"id":"call_1","function":{"name":"bash","arguments":"{...}"}}]},
+      "finish_reason":"tool_calls"}],"usage":{"prompt_tokens":0,"completion_tokens":0}}
+
+It is not interactive, so use it for heavy work and keep the API providers for
+conversation. No API key is needed. The request is written through a temporary
+name, so the answering side never sees a half-written file; old entries stay in
+the directory until the answering side cleans them up.
+
+`tools/queue/zaif-queue.py` is a small helper for the answering side: `list`
+shows the requests waiting for a reply, `show` prints one, `reply --content` or
+`reply --bash` answers it (also written through a temporary name), and `clean`
+deletes old entries.
+
+## Skills
+
+Two directories can hold skills; both are optional, and a missing one simply
+means no skills.
+
+| Key | Holds | In version control |
+|-----|-------|--------------------|
+| `skills_dir` | What this machine or this person knows: shell habits, tools, local paths | No |
+| `project_skills_dir` | What a repository knows: build, test, release, "how to add an X" | Yes, reviewed like code |
+
+A file with the same name in `project_skills_dir` replaces the one in
+`skills_dir`, so a project can correct a global habit. Both are read one level
+deep, `*.md` only, at most 50 files; the system prompt gets one line per file
+with its path and its first line, and the model reads a skill with `cat` when a
+task matches. The paragraph is built once per run, so it stays in the cached
+prompt prefix.
+
+Conventions for a skill file:
+
+- The **first line is the decision line**: it becomes the summary the model
+  matches against, so write `# 部署：如何发一个 release（仅发布任务用）`, not
+  `# 部署`.
+- One topic per file, **under 2 KB**, commands rather than prose: it is read
+  into the context, and its length is the cost.
+- No tokens or keys; name the environment variable instead.
+- Keep it true. A stale skill is worse than none, because the model follows it;
+  a `验证于 2026-12` line at the end makes the age visible.
+
+**Trust.** `project_skills_dir` is off unless you set it. Files there enter the
+system prompt, and the agent runs commands as your user with no sandbox, so point
+it only at repositories you trust — the same level of trust as the project
+instruction file (`AGENTS.md`), which is loaded from the working directory by
+default.
+
 ## Testing
 
 `make ai-smoke` runs the harness against a scripted fake provider: no
