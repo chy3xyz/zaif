@@ -30,6 +30,7 @@ fn chmodOwnerOnly(alloc: std.mem.Allocator, path: []const u8) void {
 const meter = @import("meter.zig");
 const provider = @import("provider.zig");
 const anthropic = @import("anthropic.zig");
+const queue = @import("queue.zig");
 const bash_tool = @import("bash_tool.zig");
 const changes = @import("changes.zig");
 const config = @import("config.zig");
@@ -838,13 +839,20 @@ const TaskResult = union(enum) {
     failed,
 };
 
-/// Compaction is a pressure valve, not a schedule: it only runs once the last
-/// request already used more than compact_over_tokens, so short runs are never
+/// Compaction is a pressure valve, not a schedule: it runs once the last
+/// request already used more than compact_over_tokens, or more than
+/// compact_at_window_fraction of the context window, so short runs are never
 /// touched and the cost of eliding is paid only where context is the problem.
-fn shouldCompact(cfg: Config, context_tokens: i64) bool {
-    if (cfg.compact_over_tokens == 0) return false;
+/// Either trigger at 0 turns that trigger off; an unknown window disables the
+/// share trigger.
+fn shouldCompact(cfg: Config, context_tokens: i64, window: usize) bool {
     if (context_tokens <= 0) return false;
-    return context_tokens > @as(i64, @intCast(cfg.compact_over_tokens));
+    if (cfg.compact_over_tokens != 0 and context_tokens > @as(i64, @intCast(cfg.compact_over_tokens))) return true;
+    if (cfg.compact_at_window_fraction > 0 and window > 0) {
+        const threshold = @as(f64, @floatFromInt(window)) * cfg.compact_at_window_fraction;
+        return @as(f64, @floatFromInt(context_tokens)) > threshold;
+    }
+    return false;
 }
 
 /// The part of a tool result that says something: everything but the trailing
@@ -967,7 +975,7 @@ fn runTask(ctx: *Ctx) !TaskResult {
             // transcript copy per turn.
             var compact_arena = std.heap.ArenaAllocator.init(alloc);
             defer compact_arena.deinit();
-            const req_items = if (shouldCompact(cfg, ag.meta.last_context_tokens))
+            const req_items = if (shouldCompact(cfg, ag.meta.last_context_tokens, contextWindow(cfg) orelse 0))
                 try compactItems(compact_arena.allocator(), ag.items, cfg.compact_after_turns)
             else
                 ag.items;
@@ -983,6 +991,8 @@ fn runTask(ctx: *Ctx) !TaskResult {
             stream_printed = false;
             const call_res: anyerror!provider.Reply = if (std.mem.eql(u8, cfg.provider, "anthropic"))
                 anthropic.callStream(alloc, io, call_opts, &diag, aiOnDelta, null)
+            else if (std.mem.eql(u8, cfg.provider, "queue"))
+                queue.call(alloc, io, call_opts, &diag, cfg.queue_timeout_s)
             else
                 provider.callStream(alloc, io, call_opts, &diag, aiOnDelta, null);
             if (call_res) |reply| {
@@ -1406,10 +1416,11 @@ fn runRepl(ctx: *Ctx) !u8 {
                 var lbuf: [512]u8 = undefined;
                 stdoutWriteAll(std.fmt.bufPrint(&lbuf, "tools: {s}\n", .{tools}) catch "");
             }
-            var sbuf2: [128]u8 = undefined;
-            stdoutWriteAll(std.fmt.bufPrint(&sbuf2, "escalation: {s}, compaction: over {d} tokens (keep {d} turns)\n", .{
+            var sbuf2: [192]u8 = undefined;
+            stdoutWriteAll(std.fmt.bufPrint(&sbuf2, "escalation: {s}, compaction: over {d} tokens or {d:.0}% of the window (keep {d} turns)\n", .{
                 if (ctx.cfg.escalate) "on" else "off",
                 ctx.cfg.compact_over_tokens,
+                ctx.cfg.compact_at_window_fraction * 100,
                 ctx.cfg.compact_after_turns,
             }) catch "");
             stdoutWriteAll(if (ctx.cfg.report_changes) "changes report: the workdir before and after each task\n" else "changes report: off\n");
@@ -1541,7 +1552,8 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         }
         break :blk &.{};
     };
-    if (api_key.len == 0) {
+    // The queue provider talks to a directory, not an API, so it needs no key.
+    if (api_key.len == 0 and !std.mem.eql(u8, cfg.provider, "queue")) {
         stderrPrint("zaif: environment variable {s} is not set (override with api_key_env in config.json)\n", .{cfg.api_key_env});
         return 1;
     }
@@ -1636,7 +1648,25 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         if (tools_note.len > 0) alloc.free(tools_note);
         tools_note = with_autocli;
     }
+    // Skills: files written ahead of time (by a person or a local agent) that the
+    // model may read instead of working the same answer out again. Built once per
+    // run, so the paragraph stays in the cached prompt prefix.
+    var skill_dirs = std.ArrayList([]const u8).empty;
+    defer skill_dirs.deinit(alloc);
+    if (cfg.skills_dir) |dir| try skill_dirs.append(alloc, dir);
+    if (cfg.project_skills_dir) |dir| try skill_dirs.append(alloc, dir);
+    const skills = if (skill_dirs.items.len == 0)
+        try alloc.dupe(u8, "")
+    else
+        try prompt_text.renderSkillsFrom(alloc, io, skill_dirs.items);
+    defer alloc.free(skills);
+    if (skills.len > 0) {
+        const with_skills = try std.fmt.allocPrint(alloc, "{s}{s}", .{ tools_note, skills });
+        if (tools_note.len > 0) alloc.free(tools_note);
+        tools_note = with_skills;
+    }
     const escalation = if (profile == .off or !cfg.escalate) "" else try buildEscalationNote(alloc, io, cfg.extra_tools);
+
     // The project's own rules ride along with the fixed prompt, looked up from
     // the workdir upwards so a task in a subdirectory still sees the conventions
     // kept at the repository root.
@@ -1808,10 +1838,45 @@ test "compaction elides only old, long tool outputs" {
 }
 
 test "compaction triggers on context pressure only" {
-    try std.testing.expect(!shouldCompact(.{}, 1_000_000));
-    try std.testing.expect(!shouldCompact(.{ .compact_over_tokens = 10_000 }, 9_999));
-    try std.testing.expect(shouldCompact(.{ .compact_over_tokens = 10_000 }, 10_001));
-    try std.testing.expect(!shouldCompact(.{ .compact_over_tokens = 10_000 }, 0));
+    try std.testing.expect(!shouldCompact(.{}, 1_000_000, 200_000));
+    try std.testing.expect(!shouldCompact(.{ .compact_over_tokens = 10_000 }, 9_999, 200_000));
+    try std.testing.expect(shouldCompact(.{ .compact_over_tokens = 10_000 }, 10_001, 200_000));
+    try std.testing.expect(!shouldCompact(.{ .compact_over_tokens = 10_000 }, 0, 200_000));
+
+    // The share trigger needs a known window.
+    try std.testing.expect(!shouldCompact(.{ .compact_at_window_fraction = 0.6 }, 130_000, 0));
+    try std.testing.expect(!shouldCompact(.{ .compact_at_window_fraction = 0.6 }, 100_000, 200_000));
+    try std.testing.expect(shouldCompact(.{ .compact_at_window_fraction = 0.6 }, 130_000, 200_000));
+}
+
+test "compaction cuts the estimated context of old tool output" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const long = try a.alloc(u8, 20_000);
+    @memset(long, 'x');
+
+    var items = std.json.Array.init(a);
+    for (0..6) |_| {
+        var assistant: std.json.ObjectMap = .{};
+        try assistant.put(a, "role", .{ .string = "assistant" });
+        try assistant.put(a, "content", .{ .string = "" });
+        try items.append(.{ .object = assistant });
+        var tool: std.json.ObjectMap = .{};
+        try tool.put(a, "role", .{ .string = "tool" });
+        try tool.put(a, "content", .{ .string = long });
+        try items.append(.{ .object = tool });
+    }
+
+    const before = context.itemsTokens(items);
+    const compacted = try compactItems(a, items, 3);
+    const after = context.itemsTokens(compacted);
+
+    // Three of six tool outputs are elided, each 20000 chars down to a 700-char
+    // head and tail, so the estimate drops by about half: the number that makes
+    // the default worth revisiting.
+    try std.testing.expect(after * 3 < before * 2);
 }
 
 // Tests live beside the code they cover. Zig collects the tests of a file only
@@ -1929,7 +1994,9 @@ test {
     _ = @import("context.zig");
     _ = @import("interrupt.zig");
     _ = @import("meter.zig");
+    _ = @import("probe.zig");
     _ = @import("prompt.zig");
+    _ = @import("queue.zig");
     _ = @import("provider.zig");
     _ = @import("anthropic.zig");
     _ = @import("sse.zig");

@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const interrupt = @import("interrupt.zig");
+const probe = @import("probe.zig");
 const Io = std.Io;
 const meter = @import("meter.zig");
 const sse = @import("sse.zig");
@@ -61,6 +62,8 @@ pub const CallOpts = struct {
     system: []const u8,
     /// Transcript items (array of message objects), NOT including system.
     items: *const std.json.Value,
+    /// Budget for the connect probe, in milliseconds.
+    connect_timeout_ms: u64 = 30_000,
 };
 
 fn strValue(v: std.json.Value) []const u8 {
@@ -145,26 +148,41 @@ pub fn call(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag) !Repl
     var client: std.http.Client = .{ .allocator = alloc, .io = io };
     defer client.deinit();
 
-    var aw: std.Io.Writer.Allocating = .init(alloc);
-    defer aw.deinit();
-
-    const res = client.fetch(.{
-        .location = .{ .url = url },
-        .method = .POST,
-        .payload = body,
+    // The probe bounds the connect: std.http.Client has no connect timeout of
+    // its own, so a blackholed route would park this call for good.
+    var req = probe.openProbed(&client, .POST, url, .{
         .headers = .{
             .authorization = if (auth_header.len > 0) .{ .override = auth_header } else .omit,
             .content_type = .{ .override = "application/json" },
         },
-        .response_writer = &aw.writer,
-    }) catch {
+    }, opts.connect_timeout_ms) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+    defer req.deinit();
+
+    req.sendBodyComplete(body) catch {
         if (interrupt.requested()) return error.Interrupted;
         diag.kind = .connection;
         return Error.Connection;
     };
 
-    const status: u32 = @backingInt(res.status);
-    const text = aw.written();
+    var redirect_buffer: [8192]u8 = undefined;
+    var response = req.receiveHead(&redirect_buffer) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+
+    var transfer_buffer: [64 * 1024]u8 = undefined;
+    const text = response.reader(&transfer_buffer).allocRemaining(alloc, .limited(64 << 20)) catch {
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+    defer alloc.free(text);
+
+    const status: u32 = @backingInt(response.head.status);
     if (status < 200 or status >= 300) {
         diag.kind = .api;
         diag.status = status;
@@ -187,7 +205,7 @@ pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     return false;
 }
 
-fn parseReply(alloc: std.mem.Allocator, status: u32, text: []const u8, diag: *Diag) !Reply {
+pub fn parseReply(alloc: std.mem.Allocator, status: u32, text: []const u8, diag: *Diag) !Reply {
     // Parse into a fresh arena that owns everything in the reply.
     const arena_ptr = try alloc.create(std.heap.ArenaAllocator);
     arena_ptr.* = std.heap.ArenaAllocator.init(alloc);
@@ -377,23 +395,40 @@ pub fn callStream(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag,
         .interface = .{ .buffer = sbuf, .vtable = &vtable },
     };
 
-    const res = client.fetch(.{
-        .location = .{ .url = url },
-        .method = .POST,
-        .payload = body,
+    var req = probe.openProbed(&client, .POST, url, .{
         .headers = .{
             .authorization = if (auth_header.len > 0) .{ .override = auth_header } else .omit,
             .content_type = .{ .override = "application/json" },
         },
-        .response_writer = &sink.interface,
-    }) catch {
+    }, opts.connect_timeout_ms) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+    defer req.deinit();
+
+    req.sendBodyComplete(body) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+
+    var redirect_buffer: [8192]u8 = undefined;
+    var response = req.receiveHead(&redirect_buffer) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+
+    const status: u32 = @backingInt(response.head.status);
+    var transfer_buffer: [64 * 1024]u8 = undefined;
+    _ = response.reader(&transfer_buffer).streamRemaining(&sink.interface) catch {
         if (interrupt.requested()) return error.Interrupted;
         diag.kind = .connection;
         return Error.Connection;
     };
 
     sink.interface.flush() catch {};
-    const status: u32 = @backingInt(res.status);
     const text = sink.acc.items;
     if (status < 200 or status >= 300) {
         // Some endpoints reject streaming; retry once without it, but only

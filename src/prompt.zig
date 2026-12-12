@@ -78,10 +78,14 @@ pub fn buildEscalationNote(alloc: std.mem.Allocator, io: Io, extra: []const []co
 /// turns on curl plus parsing, or on re-deriving a command it already wrote.
 pub const autocli_note =
     "autocli turns a site into a command: `autocli list`, then " ++
-    "`autocli <site> <command> [args] --format json --limit N` returns structured " ++
-    "data in one call, which costs far fewer tokens than curl plus parsing. " ++
-    "When a task needs a site without an adapter, write " ++
-    "`~/.autocli/adapters/<site>/<command>.yaml` once and call it next time.\n";
+    "`autocli describe <site> <command>` for its arguments, then " ++
+    "`autocli <site> <command> [args] --format json --limit N` for structured " ++
+    "data in one call, cheaper than curl plus parsing. `--fields a,b` keeps only " ++
+    "the columns you need; `--dry-run` prints a pipeline without sending " ++
+    "anything. For a site without an adapter, write " ++
+    "`~/.autocli/adapters/<site>/<command>.yaml`, run `autocli validate` on it, " ++
+    "and call it next time. Site data is an adapter, a machine procedure is a " ++
+    "skill file, a one-off step is bash.\n";
 
 /// How many of the agent's own commands the prompt lists. Every entry is paid
 /// for on every request, so the list is capped.
@@ -287,8 +291,18 @@ test "the autocli note says how to call it and where to add one" {
     try std.testing.expect(std.mem.indexOf(u8, autocli_note, "autocli list") != null);
     try std.testing.expect(std.mem.indexOf(u8, autocli_note, "--format json") != null);
     try std.testing.expect(std.mem.indexOf(u8, autocli_note, "~/.autocli/adapters/") != null);
-    // Paid for on every request: a longer note would cost more than it saves.
-    try std.testing.expect(autocli_note.len < 420);
+    // The discovery and cost levers an agent would otherwise spend turns on.
+    try std.testing.expect(std.mem.indexOf(u8, autocli_note, "autocli describe") != null);
+    try std.testing.expect(std.mem.indexOf(u8, autocli_note, "--fields") != null);
+    try std.testing.expect(std.mem.indexOf(u8, autocli_note, "--dry-run") != null);
+    try std.testing.expect(std.mem.indexOf(u8, autocli_note, "autocli validate") != null);
+    try std.testing.expect(std.mem.indexOf(u8, autocli_note, "skill") != null);
+    // Paid for on every request, though it sits in the cached prefix. The cap was
+    // 420 for the two-sentence note; each sentence added since then names a
+    // command that replaces a whole turn (describe instead of guessing an
+    // argument, --dry-run instead of a live request, --fields instead of a wide
+    // row), so the budget moved to 620.
+    try std.testing.expect(autocli_note.len < 620);
 }
 
 test "the agent's own commands are listed, capped and told to be reused" {
@@ -319,4 +333,227 @@ test "auto profile nudges cheap models only" {
     try std.testing.expectEqual(ToolProfile.minimal, resolveProfile(.{ .model = "claude-opus-4" }));
     try std.testing.expectEqual(ToolProfile.minimal, resolveProfile(.{ .model = "who-knows" }));
     try std.testing.expectEqual(ToolProfile.off, resolveProfile(.{ .tool_profile = "off" }));
+}
+
+// ---------------------------------------------------------------------------
+// Skills
+// ---------------------------------------------------------------------------
+
+/// One file in the skills directory: its name, its path and its first line.
+pub const Skill = struct {
+    name: []const u8,
+    path: []const u8,
+    summary: []const u8,
+};
+
+/// A directory with more files than this is a mistake, not a library.
+pub const max_skills: usize = 50;
+const max_skill_summary: usize = 120;
+
+fn firstLine(alloc: std.mem.Allocator, io: Io, path: []const u8) ![]const u8 {
+    const text = Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(4096)) catch return alloc.dupe(u8, "");
+    defer alloc.free(text);
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r#");
+        if (trimmed.len == 0) continue;
+        return alloc.dupe(u8, trimmed[0..@min(trimmed.len, max_skill_summary)]);
+    }
+    return alloc.dupe(u8, "");
+}
+
+/// The `*.md` files directly inside `dir`, sorted by name. A missing
+/// directory is not an error: there are simply no skills.
+pub fn listSkills(alloc: std.mem.Allocator, io: Io, dir: []const u8) ![]Skill {
+    var names: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (names.items) |n| alloc.free(n);
+        names.deinit(alloc);
+    }
+
+    var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return alloc.alloc(Skill, 0);
+    defer d.close(io);
+
+    var it = d.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        if (!std.mem.endsWith(u8, entry.name, ".md")) continue;
+        if (names.items.len >= max_skills) break;
+        try names.append(alloc, try alloc.dupe(u8, entry.name));
+    }
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+
+    var out: std.ArrayList(Skill) = .empty;
+    errdefer {
+        for (out.items) |s| {
+            alloc.free(s.name);
+            alloc.free(s.path);
+            alloc.free(s.summary);
+        }
+        out.deinit(alloc);
+    }
+    for (names.items) |name| {
+        const path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, name });
+        const summary = firstLine(alloc, io, path) catch try alloc.dupe(u8, "");
+        const owned_name = try alloc.dupe(u8, name);
+        out.append(alloc, .{ .name = owned_name, .path = path, .summary = summary }) catch |err| {
+            alloc.free(owned_name);
+            alloc.free(path);
+            alloc.free(summary);
+            return err;
+        };
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+pub fn freeSkills(alloc: std.mem.Allocator, skills: []Skill) void {
+    for (skills) |s| {
+        alloc.free(s.name);
+        alloc.free(s.path);
+        alloc.free(s.summary);
+    }
+    alloc.free(skills);
+}
+
+/// The skills paragraph for the system prompt, or an empty string when there
+/// are none. It only names each file and where it is: the model reads the file
+/// with the bash tool when a task matches, so the prompt stays small and the
+/// paragraph can sit in the cached prefix.
+pub fn renderSkills(alloc: std.mem.Allocator, io: Io, dir: []const u8) ![]const u8 {
+    const skills = try listSkills(alloc, io, dir);
+    defer freeSkills(alloc, skills);
+    if (skills.len == 0) return alloc.dupe(u8, "");
+
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll("\nSkills written for this machine. When a task matches one, read it with `cat` instead of working it out again:\n");
+    for (skills) |skill| {
+        try w.print("- {s} ({s})", .{ skill.name, skill.path });
+        if (skill.summary.len > 0) try w.print(": {s}", .{skill.summary});
+        try w.writeAll("\n");
+    }
+    return aw.toOwnedSlice();
+}
+
+/// Skills from several directories, in order. A file name that appears again
+/// in a later directory replaces the earlier one, so a project skill overrides
+/// a global skill with the same name. The result is sorted by name. A missing
+/// directory contributes nothing.
+pub fn listSkillsFrom(alloc: std.mem.Allocator, io: Io, dirs: []const []const u8) ![]Skill {
+    var merged = std.ArrayList(Skill).empty;
+    errdefer {
+        for (merged.items) |s| {
+            alloc.free(s.name);
+            alloc.free(s.path);
+            alloc.free(s.summary);
+        }
+        merged.deinit(alloc);
+    }
+
+    for (dirs) |dir| {
+        const found = try listSkills(alloc, io, dir);
+        for (found) |skill| {
+            var replaced = false;
+            for (merged.items, 0..) |existing, i| {
+                if (!std.mem.eql(u8, existing.name, skill.name)) continue;
+                alloc.free(merged.items[i].name);
+                alloc.free(merged.items[i].path);
+                alloc.free(merged.items[i].summary);
+                merged.items[i] = skill;
+                replaced = true;
+                break;
+            }
+            if (!replaced) try merged.append(alloc, skill);
+        }
+        // listSkills handed its strings to the merged list; only the slice
+        // itself is left to release.
+        alloc.free(found);
+    }
+
+    std.mem.sort(Skill, merged.items, {}, struct {
+        fn less(_: void, a: Skill, b: Skill) bool {
+            return std.mem.lessThan(u8, a.name, b.name);
+        }
+    }.less);
+
+    return merged.toOwnedSlice(alloc);
+}
+
+/// The skills paragraph for several directories, or an empty string when none
+/// of them holds a skill.
+pub fn renderSkillsFrom(alloc: std.mem.Allocator, io: Io, dirs: []const []const u8) ![]const u8 {
+    const skills = try listSkillsFrom(alloc, io, dirs);
+    defer freeSkills(alloc, skills);
+    if (skills.len == 0) return alloc.dupe(u8, "");
+
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll("\nSkills written for this machine. When a task matches one, read it with `cat` instead of working it out again:\n");
+    for (skills) |skill| {
+        try w.print("- {s} ({s})", .{ skill.name, skill.path });
+        if (skill.summary.len > 0) try w.print(": {s}", .{skill.summary});
+        try w.writeAll("\n");
+    }
+    return aw.toOwnedSlice();
+}
+
+test "a later skills directory overrides an earlier file of the same name" {
+    const gpa = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+
+    const global_dir = ".zig-cache/zaif-skills-global";
+    const project_dir = ".zig-cache/zaif-skills-project";
+    std.Io.Dir.cwd().createDirPath(io, global_dir) catch {};
+    std.Io.Dir.cwd().createDirPath(io, project_dir) catch {};
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = global_dir ++ "/deploy.md", .data = "# Deploy\nGlobal way\n" }) catch {};
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = global_dir ++ "/incident.md", .data = "# Incident\nGlobal incident\n" }) catch {};
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = project_dir ++ "/deploy.md", .data = "# Deploy (project)\nProject way\n" }) catch {};
+
+    const dirs = [_][]const u8{ global_dir, project_dir };
+    const skills = try listSkillsFrom(gpa, io, &dirs);
+    defer freeSkills(gpa, skills);
+
+    try std.testing.expectEqual(@as(usize, 2), skills.len);
+    try std.testing.expectEqualStrings("deploy.md", skills[0].name);
+    // The summary is the heading line, so the override shows in it.
+    try std.testing.expectEqualStrings("Deploy (project)", skills[0].summary);
+    try std.testing.expect(std.mem.startsWith(u8, skills[0].path, project_dir));
+    try std.testing.expectEqualStrings("incident.md", skills[1].name);
+    try std.testing.expectEqualStrings("Incident", skills[1].summary);
+
+    const missing = try renderSkillsFrom(gpa, io, &[_][]const u8{".zig-cache/zaif-skills-none"});
+    defer gpa.free(missing);
+    try std.testing.expectEqualStrings("", missing);
+}
+
+test "listSkills reads the md files of a directory with their first line" {
+    const gpa = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const dir = ".zig-cache/zaif-skills-test";
+    std.Io.Dir.cwd().createDirPath(io, dir) catch {};
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = dir ++ "/deploy.md", .data = "# Deploy\nHow to ship a release\nmore text\n" }) catch {};
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = dir ++ "/notes.txt", .data = "ignored" }) catch {};
+
+    const skills = try listSkills(gpa, io, dir);
+    defer freeSkills(gpa, skills);
+
+    try std.testing.expectEqual(@as(usize, 1), skills.len);
+    try std.testing.expectEqualStrings("deploy.md", skills[0].name);
+    // The first line is a heading; its markers are stripped, so the summary is
+    // the heading text.
+    try std.testing.expectEqualStrings("Deploy", skills[0].summary);
+
+    const rendered = try renderSkills(gpa, io, dir);
+    defer gpa.free(rendered);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "deploy.md") != null);
+
+    const missing = try renderSkills(gpa, io, dir ++ "/nope");
+    defer gpa.free(missing);
+    try std.testing.expectEqualStrings("", missing);
 }

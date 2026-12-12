@@ -7,6 +7,7 @@ const interrupt = @import("interrupt.zig");
 const Io = std.Io;
 const provider = @import("provider.zig");
 const sse = @import("sse.zig");
+const probe = @import("probe.zig");
 
 const Error = provider.Error;
 const Diag = provider.Diag;
@@ -247,32 +248,47 @@ pub fn call(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag) !Repl
     var client: std.http.Client = .{ .allocator = alloc, .io = io };
     defer client.deinit();
 
-    var aw: std.Io.Writer.Allocating = .init(alloc);
-    defer aw.deinit();
-
     const extra = [_]std.http.Header{
         .{ .name = "x-api-key", .value = opts.api_key },
         .{ .name = "anthropic-version", .value = anthropic_version },
     };
 
-    const res = client.fetch(.{
-        .location = .{ .url = url },
-        .method = .POST,
-        .payload = body,
+    // The probe bounds the connect: std.http.Client has no connect timeout of
+    // its own, so a blackholed route would park this call for good.
+    var req = probe.openProbed(&client, .POST, url, .{
         .headers = .{
             .authorization = .omit,
             .content_type = .{ .override = "application/json" },
         },
         .extra_headers = &extra,
-        .response_writer = &aw.writer,
-    }) catch {
+    }, opts.connect_timeout_ms) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+    defer req.deinit();
+
+    req.sendBodyComplete(body) catch {
         if (interrupt.requested()) return error.Interrupted;
         diag.kind = .connection;
         return Error.Connection;
     };
 
-    const status: u32 = @backingInt(res.status);
-    const text = aw.written();
+    var redirect_buffer: [8192]u8 = undefined;
+    var response = req.receiveHead(&redirect_buffer) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+
+    var transfer_buffer: [64 * 1024]u8 = undefined;
+    const text = response.reader(&transfer_buffer).allocRemaining(alloc, .limited(64 << 20)) catch {
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+    defer alloc.free(text);
+
+    const status: u32 = @backingInt(response.head.status);
     if (status < 200 or status >= 300) {
         diag.kind = .api;
         diag.status = status;
@@ -387,24 +403,41 @@ pub fn callStream(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag,
         .{ .name = "anthropic-version", .value = anthropic_version },
     };
 
-    const res = client.fetch(.{
-        .location = .{ .url = url },
-        .method = .POST,
-        .payload = body,
+    var req = probe.openProbed(&client, .POST, url, .{
         .headers = .{
             .authorization = .omit,
             .content_type = .{ .override = "application/json" },
         },
         .extra_headers = &extra,
-        .response_writer = &sink.interface,
-    }) catch {
+    }, opts.connect_timeout_ms) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+    defer req.deinit();
+
+    req.sendBodyComplete(body) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+
+    var redirect_buffer: [8192]u8 = undefined;
+    var response = req.receiveHead(&redirect_buffer) catch {
+        if (interrupt.requested()) return error.Interrupted;
+        diag.kind = .connection;
+        return Error.Connection;
+    };
+
+    const status: u32 = @backingInt(response.head.status);
+    var transfer_buffer: [64 * 1024]u8 = undefined;
+    _ = response.reader(&transfer_buffer).streamRemaining(&sink.interface) catch {
         if (interrupt.requested()) return error.Interrupted;
         diag.kind = .connection;
         return Error.Connection;
     };
 
     sink.interface.flush() catch {};
-    const status: u32 = @backingInt(res.status);
     const text = sink.acc.items;
     if (status < 200 or status >= 300) {
         // Only fall back when the rejection looks stream-related; definitive

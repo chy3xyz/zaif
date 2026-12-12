@@ -24,6 +24,14 @@ pub const Config = struct {
     request_max_retries: u32 = 4,
     /// Working directory the bash tool runs in (absolute).
     workdir: ?[]const u8 = null,
+    /// Directory of `*.md` skills named in the system prompt; the model reads
+    /// one with the bash tool when a task matches. Null = no skills.
+    skills_dir: ?[]const u8 = null,
+    /// A second skills directory, usually inside a repository. A file with the
+    /// same name as one in skills_dir replaces it. Null = not loaded, because
+    /// files in a repository enter the system prompt and the agent runs commands
+    /// as the user: turn it on only for repositories you trust.
+    project_skills_dir: ?[]const u8 = null,
     /// Extra commands to advertise to the model when they are on PATH.
     extra_tools: []const []const u8 = &.{},
     /// Tool priming: auto (tier by model name), off, minimal or full.
@@ -38,6 +46,9 @@ pub const Config = struct {
     image_max_pixels: usize = 2_500_000,
     /// How many recent assistant turns stay intact when compaction triggers.
     compact_after_turns: u32 = 3,
+    /// Compact once the last request used more than this share of the context
+    /// window (0 = never). The absolute trigger below still applies.
+    compact_at_window_fraction: f64 = 0,
     /// Compact only once the last request already used more than this many
     /// tokens (0 = never). A pressure valve, not a schedule.
     compact_over_tokens: usize = 0,
@@ -49,6 +60,8 @@ pub const Config = struct {
     /// How many tokens the model's window holds, for the headroom estimate
     /// (0 = guess from the model name, unknown models stay quiet).
     context_window: usize = 0,
+    /// How long a queue provider request waits for a reply file, in seconds.
+    queue_timeout_s: u32 = 900,
     /// Stop after this many identical tool results in a row (0 = never stop,
     /// which also turns the "nothing changed" note off).
     repeat_guard: u32 = 5,
@@ -168,7 +181,8 @@ pub fn loadConfigOver(alloc: std.mem.Allocator, path: []const u8, io: Io, base: 
     // A typo in an enum-like value silently changes behaviour; say it once per file.
     if (!std.mem.eql(u8, cfg.provider, "openai-chat") and
         !std.mem.eql(u8, cfg.provider, "openai") and
-        !std.mem.eql(u8, cfg.provider, "anthropic"))
+        !std.mem.eql(u8, cfg.provider, "anthropic") and
+        !std.mem.eql(u8, cfg.provider, "queue"))
     {
         std.debug.print("zaif: unknown provider \"{s}\" in {s}; treating it as openai-chat\n", .{ cfg.provider, path });
     }
