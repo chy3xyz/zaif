@@ -191,18 +191,16 @@ pub fn probeHealthyAddress(
             continue;
         }
 
-        // c.sockaddr's 14-byte data field cannot hold a full IPv6 sockaddr_in6
-        // (28 bytes), so use the std storage buffer, which is layout-compatible
-        // with sockaddr on darwin.
+        // Copy the sockaddr getaddrinfo filled, whole, into a storage buffer
+        // large enough for IPv6. The layouts differ (darwin has a leading len
+        // byte and a 16-bit family, Linux has only the 16-bit family), so
+        // nothing here names a field only one platform has: the bytes go in
+        // as they came, and the port is set through the family's own struct,
+        // whose offsets are the platform's.
         var sa_storage: c.sockaddr.storage = std.mem.zeroes(c.sockaddr.storage);
-        const sa_len: c.socklen_t = @intCast(ai.addrlen);
-        // ai.addr is typed *c.sockaddr (16 bytes on darwin) even though the OS
-        // wrote a full sockaddr_in6 there, so copy through a raw pointer.
         const ai_bytes: []const u8 = @as([*]const u8, @ptrCast(ai.addr.?))[0..ai.addrlen];
-        // getaddrinfo's ai.addr already carries the 2-byte len/family header.
-        @memcpy(sa_storage.padding[0 .. ai_bytes.len - 2], ai_bytes[2..]);
-        sa_storage.len = @intCast(sa_len);
-        sa_storage.family = @intCast(family);
+        const copy_len = @min(ai_bytes.len, @sizeOf(c.sockaddr.storage));
+        @memcpy(@as([*]u8, @ptrCast(&sa_storage))[0..copy_len], ai_bytes[0..copy_len]);
         const sa: *c.sockaddr = @ptrCast(&sa_storage);
         if (family == c.AF.INET) {
             const sin: *c.sockaddr.in = @ptrCast(@alignCast(sa));
@@ -211,6 +209,7 @@ pub fn probeHealthyAddress(
             const sin6: *c.sockaddr.in6 = @ptrCast(@alignCast(sa));
             sin6.port = std.mem.nativeToBig(u16, port);
         }
+        const sa_len: c.socklen_t = @intCast(ai.addrlen);
 
         // sa is already *c.sockaddr; passing &sa would hand connect() a pointer
         // to the local pointer variable and the kernel would reject it.
@@ -369,13 +368,12 @@ test "probeHealthyAddress picks a listening port and requestProbed reports a clo
     try std.testing.expect(lfd >= 0);
     defer _ = c.close(lfd);
 
-    var addr: c.sockaddr.in = .{
-        .len = @sizeOf(c.sockaddr.in),
-        .family = c.AF.INET,
-        .port = 0,
-        .addr = std.mem.nativeToBig(u32, 0x7f000001),
-        .zero = @splat(0),
-    };
+    var addr: c.sockaddr.in = std.mem.zeroes(c.sockaddr.in);
+    addr.family = c.AF.INET;
+    // darwin's sockaddr has a leading len byte; Linux's does not.
+    if (comptime @hasField(c.sockaddr.in, "len")) addr.len = @sizeOf(c.sockaddr.in);
+    addr.port = 0;
+    addr.addr = std.mem.nativeToBig(u32, 0x7f000001);
     try std.testing.expectEqual(@as(c_int, 0), c.bind(lfd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)));
     try std.testing.expectEqual(@as(c_int, 0), c.listen(lfd, 8));
 

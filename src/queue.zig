@@ -169,7 +169,10 @@ test "buildRequest carries the system prompt, the items and the bash tool" {
 
 test "call waits for a reply file and parses it" {
     const gpa = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
+    // Two threads (the caller and the answerer) share this io, so it must be a
+    // threaded one: global_single_threaded is documented not to support
+    // concurrency, and under load the two threads deadlock on it.
+    const io = std.testing.io;
 
     // A fresh directory per run: a request left behind by an earlier run must
     // not be answered instead of this one.
