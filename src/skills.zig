@@ -195,9 +195,9 @@ test "a skill with no first line is reported and a normal one is not" {
     defer prompt_text.freeSkills(gpa, found);
     try std.testing.expectEqual(@as(usize, 3), found.len);
     try std.testing.expectEqualStrings("big.md", found[0].name);
-    try std.testing.expect((try warningFor(gpa, io, found[0])).? != null);
+    try std.testing.expect((try warningFor(gpa, io, found[0])) != null);
     try std.testing.expectEqualStrings("empty.md", found[1].name);
-    try std.testing.expect((try warningFor(gpa, io, found[1])).? != null);
+    try std.testing.expect((try warningFor(gpa, io, found[1])) != null);
     try std.testing.expectEqualStrings("good.md", found[2].name);
     try std.testing.expect((try warningFor(gpa, io, found[2])) == null);
 }
