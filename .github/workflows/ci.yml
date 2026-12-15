@@ -10,8 +10,10 @@ jobs:
     # not the same on macOS, and a Linux-only gate let a macOS-only bug
     # through once already.
     runs-on: ${{ matrix.os }}
-    # A hung test otherwise holds the runner for the six hour job limit.
-    timeout-minutes: 20
+    # The macOS runner is slow: the smoke suite alone took ~20 minutes there
+    # (209 of 223 checks in 20). Leave room for it, but not the six hour job
+    # limit that a real hang would otherwise burn.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
