@@ -6,12 +6,14 @@
 const std = @import("std");
 const agent = @import("agent.zig");
 const web = @import("web/cli.zig");
+const skills = @import("skills.zig");
 
-const version = "0.2.0";
+const version = "0.3.0";
 
 const Args = struct {
     prompt: ?[]const u8 = null,
     session: []const u8 = "default",
+    session_explicit: bool = false,
     model: ?[]const u8 = null,
     workdir: ?[]const u8 = null,
     max_cost: ?f64 = null,
@@ -19,6 +21,8 @@ const Args = struct {
     no_project: bool = false,
     list: bool = false,
     stats: bool = false,
+    skills: bool = false,
+    skills_check: bool = false,
     json: bool = false,
     help: bool = false,
     version: bool = false,
@@ -78,6 +82,7 @@ pub fn parseArgs(
             args.prompt = try optionValue(argv, &i, "--prompt", failure);
         } else if (std.mem.eql(u8, arg, "--session")) {
             args.session = try optionValue(argv, &i, "--session", failure);
+            args.session_explicit = true;
         } else if (std.mem.eql(u8, arg, "--model")) {
             args.model = try optionValue(argv, &i, "--model", failure);
         } else if (std.mem.eql(u8, arg, "--workdir")) {
@@ -96,6 +101,10 @@ pub fn parseArgs(
             args.list = true;
         } else if (std.mem.eql(u8, arg, "--stats")) {
             args.stats = true;
+        } else if (std.mem.eql(u8, arg, "skills")) {
+            args.skills = true;
+        } else if (std.mem.eql(u8, arg, "--check")) {
+            args.skills_check = true;
         } else if (std.mem.eql(u8, arg, "--json")) {
             args.json = true;
         } else if (std.mem.eql(u8, arg, "web")) {
@@ -223,6 +232,18 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         return;
     }
 
+    if (args.skills) {
+        const code = skills.run(alloc, io, .{
+            .session = if (args.session.len > 0 and !std.mem.eql(u8, args.session, "default")) args.session else if (args.session_explicit) args.session else null,
+            .json = args.json,
+            .check_only = args.skills_check,
+        }) catch |err| {
+            std.debug.print("zaif skills: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
     if (args.stats) {
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
@@ -290,6 +311,8 @@ fn printHelp() void {
         \\  zaif                         interactive REPL
         \\  zaif --list [--json]         sessions
         \\  zaif --stats [--json]        spend across sessions
+        \\  zaif skills [--json] [--check] [--session NAME]
+        \\                               list the skills a run would see, flag bad files
         \\  zaif --rm NAME               delete a session
         \\  zaif web --status            browser gateway and per session access
         \\

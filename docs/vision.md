@@ -72,8 +72,11 @@ The agent should be able to grow its own command surface:
    shared by every browser on it, token and read-only channels). Still open
    from the original 0.2 plan: the persona file, the memory index and the
    `extra_tools` registry.
-3. **0.3** — persona file and memory index; multiple persona facets;
-   self-installed commands; attach to a running agent from the CLI; zcli
-   bridge; long-running life log.
+3. **0.3 (shipped)** — `provider: "queue"` (zero-token turns answered by a
+   local agent from request and reply files), layered skills (`skills_dir` and
+   `project_skills_dir`) with `zaif skills` to list and check them, a bounded
+   connect probe, prices for models outside the built-in table, and macOS in
+   CI. Still open: the persona file, the memory index, multiple persona facets,
+   attach to a running agent from the CLI, the zcli bridge and the life log.
 4. **1.0** — stable session format, migration tools, packaging (macOS/Linux
    release artifacts), and a documented capability model.

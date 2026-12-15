@@ -62,6 +62,11 @@ pub const Config = struct {
     context_window: usize = 0,
     /// How long a queue provider request waits for a reply file, in seconds.
     queue_timeout_s: u32 = 900,
+    /// USD per million tokens for a model the built-in price table does not
+    /// know: [input, cached input, output]. Null keeps the built-in table.
+    /// 0 stands for an input whose price is not known, so a free local model
+    /// is [0, 0, 0].
+    prices_usd_per_mtok: ?[3]f64 = null,
     /// Stop after this many identical tool results in a row (0 = never stop,
     /// which also turns the "nothing changed" note off).
     repeat_guard: u32 = 5,
@@ -138,6 +143,26 @@ pub fn applyConfigObject(alloc: std.mem.Allocator, obj: std.json.ObjectMap, cfg:
                 const child = @typeInfo(T).optional.child;
                 if (@typeInfo(child) == .pointer and @typeInfo(child).pointer.child == u8) {
                     if (value == .string) @field(cfg, name) = try alloc.dupe(u8, value.string);
+                } else if (@typeInfo(child) == .array) {
+                    // prices_usd_per_mtok: [input, cached input, output] USD per
+                    // million tokens. Exactly three finite non-negative numbers.
+                    const items = @typeInfo(child).array.len;
+                    if (value == .array and value.array.items.len == items) {
+                        var nums: [items]f64 = undefined;
+                        var ok = true;
+                        for (value.array.items, 0..) |item, i| {
+                            const f: ?f64 = switch (item) {
+                                .float => |v| v,
+                                .integer => |v| @floatFromInt(v),
+                                else => null,
+                            };
+                            if (f) |v| {
+                                if (v < 0 or !std.math.isFinite(v)) ok = false;
+                                nums[i] = v;
+                            } else ok = false;
+                        }
+                        if (ok) @field(cfg, name) = nums;
+                    }
                 }
             } else if (@typeInfo(T) == .int) {
                 if (value == .integer and intInRange(name, value.integer)) {
@@ -227,7 +252,18 @@ pub fn toJson(alloc: std.mem.Allocator, cfg: Config) ![]u8 {
                 try om.put(a, name, .{ .array = arr });
             }
         } else if (@typeInfo(T) == .optional) {
-            try om.put(a, name, .{ .string = value orelse "" });
+            const child = @typeInfo(T).optional.child;
+            if (@typeInfo(child) == .array) {
+                if (value) |nums| {
+                    var arr = std.json.Array.init(a);
+                    for (nums) |n| try arr.append(.{ .float = n });
+                    try om.put(a, name, .{ .array = arr });
+                } else {
+                    try om.put(a, name, .null);
+                }
+            } else {
+                try om.put(a, name, .{ .string = value orelse "" });
+            }
         } else if (@typeInfo(T) == .int) {
             try om.put(a, name, .{ .integer = @intCast(value) });
         } else if (@typeInfo(T) == .float) {
@@ -268,6 +304,32 @@ test "config object parsing fills the documented fields" {
     try std.testing.expectEqualStrings("GH_TOKEN", cfg.bash_env_allow[0]);
 }
 
+test "prices_usd_per_mtok takes a three-number price and rejects shapes it cannot use" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cfg: Config = .{};
+    const good = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"prices_usd_per_mtok\":[0.5,0.05,1.5]}", .{});
+    try applyConfigObject(a, good.object, &cfg);
+    try std.testing.expectEqual([3]f64{ 0.5, 0.05, 1.5 }, cfg.prices_usd_per_mtok.?);
+    // An integer is a valid price; negative and non-finite values are not.
+    var cfg2: Config = .{};
+    const bad = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"prices_usd_per_mtok\":[1,-1,2]}", .{});
+    try applyConfigObject(a, bad.object, &cfg2);
+    try std.testing.expect(cfg2.prices_usd_per_mtok == null);
+    var cfg3: Config = .{};
+    const short = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"prices_usd_per_mtok\":[1,2]}", .{});
+    try applyConfigObject(a, short.object, &cfg3);
+    try std.testing.expect(cfg3.prices_usd_per_mtok == null);
+    // And it round-trips through the serialiser.
+    cfg = .{ .prices_usd_per_mtok = .{ 1, 0.1, 2 } };
+    const text = try toJson(a, cfg);
+    try std.testing.expect(std.mem.indexOf(u8, text, "prices_usd_per_mtok") != null);
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+    var back: Config = .{};
+    try applyConfigObject(a, parsed.object, &back);
+    try std.testing.expectEqual([3]f64{ 1, 0.1, 2 }, back.prices_usd_per_mtok.?);
+}
 test "a full config round-trips through the serialiser" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

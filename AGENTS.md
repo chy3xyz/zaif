@@ -20,10 +20,15 @@ explains how to change it without breaking what is already there.
 
 | Path | What |
 | --- | --- |
-| `src/agent.zig` and the modules it imports | the agent core: turn loop, bash tool, transcript, providers, meter |
+| `src/agent.zig` and the modules it imports | the agent core: turn loop, bash tool, transcript, providers, meter, prompt and skills |
+| `src/probe.zig` | bounded connect: non-blocking connect under one deadline, the request goes out on the address that answered; keeps SNI on the real host name |
+| `src/queue.zig` | the zero-token `queue` provider: request and reply files in `api_base`, no API call |
+| `src/skills.zig` | `zaif skills`: the merged skills view and the file checks |
+| `src/prompt.zig` | system prompt assembly, tool advertising, the skills paragraphs (`skills_dir`, `project_skills_dir`) |
 | `src/main.zig` | the CLI: argument parsing and the `zaif web` entry point |
 | `src/web/` | the browser gateway: HTTP, WebSocket, tokens, the page and xterm.js, the shared PTY |
 | `tools/ai-smoke/` | the offline smoke suite (`run.py`) and the fake provider |
+| `tools/queue/` | `zaif-queue.py`, the answering side of the queue provider |
 | `docs/` | guide, web gateway, product vision |
 | `packaging/` | nginx, systemd and launchd templates for the gateway |
 

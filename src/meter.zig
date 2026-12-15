@@ -93,8 +93,17 @@ pub const Usage = struct {
     cost_known: bool = true,
 };
 
-pub fn costFor(model: []const u8, u: Usage) Usage {
-    const p = pricingFor(model) orelse {
+/// Price of a call in USD per million tokens: `override` (the config's
+/// prices_usd_per_mtok) wins over the table. Null when neither knows.
+pub fn priceFor(model: []const u8, override: ?[3]f64) ?Entry {
+    if (override) |o| {
+        if (o[0] > 0 and o[2] > 0) return .{ .input = o[0], .cached = o[1], .out = o[2] };
+    }
+    return pricingFor(model);
+}
+
+pub fn costFor(model: []const u8, u: Usage, override: ?[3]f64) Usage {
+    const p = priceFor(model, override) orelse {
         var out = u;
         out.cost_known = false;
         return out;
@@ -202,4 +211,21 @@ test "status line carries turn, thousands and cost" {
     try std.testing.expect(std.mem.indexOf(u8, unknown, "cost n/a") != null);
     const tiny = statusLine(&buf, 1, 10, 100, 0, 5, 0.0007, true, 0.1);
     try std.testing.expect(std.mem.indexOf(u8, tiny, "$0.0007") != null);
+}
+
+test "a configured price prices a model the table does not know" {
+    const usage: Usage = .{ .input_tokens = 1_000_000, .cached_tokens = 0, .output_tokens = 1_000_000 };
+    // Unknown model with no override: cost stays unknown.
+    try std.testing.expect(!costFor("my-local-7b", usage, null).cost_known);
+    // [input, cached input, output] per million tokens.
+    const with_override = costFor("my-local-7b", usage, .{ 1.0, 0.1, 2.0 });
+    try std.testing.expect(with_override.cost_known);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), with_override.cost_usd, 1e-9);
+    // A zero-priced input means the price is not known, not free.
+    try std.testing.expect(!costFor("my-local-7b", usage, .{ 0, 0, 0 }).cost_known);
+    try std.testing.expect(!costFor("my-local-7b", usage, .{ 0, 0.1, 2.0 }).cost_known);
+    // A known model still costs something without an override.
+    const known = costFor("gpt-6-astra", usage, null);
+    try std.testing.expect(known.cost_known);
+    try std.testing.expect(known.cost_usd > 0);
 }

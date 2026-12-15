@@ -74,6 +74,7 @@ zaif --stats                             # spend across sessions
 | `zaif --no-project` | Do not load `AGENTS.md` from the workdir |
 | `zaif --list [--json]` | List sessions |
 | `zaif --stats [--json]` | Spend and token totals |
+| `zaif skills [--json] [--check] [--session NAME]` | The skills a run would see, and files that need a look |
 | `zaif --rm NAME` | Delete a session |
 | `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
 | `zaif web --status` | Gateway address, per-session channel, attached browsers |
@@ -162,7 +163,11 @@ A session's `config.json` (all keys optional):
   "project_file": "AGENTS.md",
   "repeat_guard": 5,
   "compact_over_tokens": 0,
+  "compact_at_window_fraction": 0,
   "image_max_pixels": 2500000,
+  "skills_dir": null,
+  "project_skills_dir": null,
+  "prices_usd_per_mtok": null,
   "instruction": ""
 }
 `@
@@ -171,6 +176,23 @@ The shared `<root>/config.json` is inherited by sessions that do not override
 it. Unknown keys are ignored; out-of-range integers are dropped with a warning.
 [docs/guide.md](docs/guide.md) is the full reference: transcript format,
 budgets, compaction, loop guard, images, providers and the meter.
+
+- **`provider: "queue"`** turns every model call into a file in a directory:
+  `api_base` holds `<id>.request.json` (the transcript, system prompt and bash
+  tool spec) and the answer is written to `<id>.reply.json`. A local agent or
+  script answers it, so no API request is made and no API key is needed. Use it
+  for heavy work; it is not interactive. `tools/queue/zaif-queue.py` lists,
+  shows and answers queued requests.
+- **Skills** are `*.md` files in `skills_dir` and, if you opt in,
+  `project_skills_dir`. A project file with the same name replaces the global
+  one. The system prompt gets one line per skill (path and decision line); the
+  model reads the file with `cat` when a task matches. `zaif skills [--session
+  NAME]` prints that merged view and `--check` flags a missing or over-long
+  first line and files over 2 KB.
+- **Unpriced models** show `cost n/a`. Set `prices_usd_per_mtok` to
+  `[input, cached input, output]` USD per million tokens for a model the
+  built-in table does not know; a 0 in the first slot means the price is not
+  known.
 
 ## Sessions and files
 

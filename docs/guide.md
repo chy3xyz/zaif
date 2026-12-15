@@ -404,6 +404,10 @@ back to buffered mode otherwise. A streaming request rejected with 4xx/5xx
 falls back automatically; a mid-stream rejection surfaces as an error and the
 turn is retried buffered.
 
+Set `prices_usd_per_mtok` to `[input, cached input, output]` USD per million
+tokens for a model the built-in table does not know; a 0 in the first slot
+means the price is not known, so cost stays `n/a`.
+
 Both providers connect through a bounded probe (src/probe.zig): the resolved
 addresses are tried with non-blocking connects under one deadline and the
 request is opened on the one that answered. std.http.Client has no connect
@@ -462,6 +466,12 @@ Conventions for a skill file:
 - Keep it true. A stale skill is worse than none, because the model follows it;
   a `验证于 2026-12` line at the end makes the age visible.
 
+`zaif skills` prints the merged view a run would see (name, path, summary and
+which layer won) and `--check` flags a skill with no first line, a first line
+over 200 characters, or a file over 2 KB; `--json` gives the same as JSON and
+`--session NAME` uses that session's config. It reads no model and needs no
+key.
+
 **Trust.** `project_skills_dir` is off unless you set it. Files there enter the
 system prompt, and the agent runs commands as your user with no sandbox, so point
 it only at repositories you trust — the same level of trust as the project
@@ -486,7 +496,11 @@ guard (stop, resume, and 0 turning it off), the files-changed report
 the spend summary (its totals agreeing with `--list --json`, and an empty
 AI directory), and provider numbers that used to trap (an unbelievably large
 tool-call index is dropped, negative token counts meter as zero, and an
-out-of-range number in `config.json` leaves the defaults in force).
+out-of-range number in `config.json` leaves the defaults in force), the
+zero-token queue provider (a request file, a reply file, a tool call answered
+from the queue, no API key), skills (the prompt lists `skills_dir` files and a
+project file replaces the global one; `zaif skills --json/--check`), and a
+request to an unreachable address failing inside the connect budget.
 
 For model capability rather than harness behaviour, `tools/ai-smoke/live.py`
 runs four graded tasks against a real provider (it spends tokens; see

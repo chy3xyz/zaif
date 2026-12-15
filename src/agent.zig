@@ -1072,7 +1072,7 @@ fn runTask(ctx: *Ctx) !TaskResult {
             .cached_tokens = reply.usage.cached_tokens,
             .output_tokens = reply.usage.output_tokens,
         };
-        const uc = meter.costFor(model_slug, u);
+        const uc = meter.costFor(model_slug, u, cfg.prices_usd_per_mtok);
         ag.meta.input_tokens += u.input_tokens;
         ag.meta.cached_tokens += u.cached_tokens;
         ag.meta.output_tokens += u.output_tokens;
@@ -2001,4 +2001,5 @@ test {
     _ = @import("anthropic.zig");
     _ = @import("sse.zig");
     _ = @import("session.zig");
+    _ = @import("skills.zig");
 }
