@@ -9,6 +9,7 @@
 //! single address that answered.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// Longest address text this probe writes: an IPv6 literal in full form.
 pub const probe_text_len = 45;
@@ -183,9 +184,11 @@ pub fn probeHealthyAddress(
             continue;
         }
         // Non-blocking so connect() returns EINPROGRESS instead of blocking.
-        // darwin: O_NONBLOCK is not in std.posix.O; use the raw flag value.
+        // The flag is 0x800 on Linux and 0x4 on darwin; a hard-coded 0x4 left
+        // the Linux socket blocking, so a blackholed route parked connect().
+        const O_NONBLOCK: c_int = if (builtin.os.tag == .linux) 0x800 else 0x4;
         const fl = c.fcntl(fd, c.F.GETFL, @as(c_int, 0));
-        if (fl < 0 or c.fcntl(fd, c.F.SETFL, @as(c_int, fl | 0x4)) < 0) {
+        if (fl < 0 or c.fcntl(fd, c.F.SETFL, @as(c_int, fl | O_NONBLOCK)) < 0) {
             _ = c.close(fd);
             last_error = "fcntl";
             continue;
