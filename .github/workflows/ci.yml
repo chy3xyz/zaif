@@ -24,7 +24,14 @@ jobs:
       - name: Formatting
         run: zig fmt --check src build.zig
       - name: Unit tests
-        run: zig build test
+        run: |
+          # Each test root directly: the test runner prints a line per test as it
+          # starts, so a hang names itself. "zig build test" prints nothing until
+          # the end, which turned the macOS hang into a silent 20 minute timeout.
+          for root in src/agent.zig src/web/mod.zig src/main.zig; do
+            echo "== $root"
+            zig test "$root" -lc
+          done
       - name: Offline smoke suite
         run: |
           zig build
