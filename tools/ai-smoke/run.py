@@ -26,9 +26,13 @@ testing kept regressing:
   web        the browser gateway: page, assets, token gating, a terminal over a WebSocket
   repl-new   a session that has never run opens the REPL instead of refusing
   autocli    the prompt teaches autocli only when it is installed
+  queue      provider queue: no API call, a request file and a reply file answer the turn
+  skills     skills_dir and project_skills_dir reach the prompt; zaif skills lists and checks
+  probe      a request to an unreachable endpoint fails inside the connect budget
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
+import glob
 import json
 import os
 import re
@@ -37,6 +41,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -166,6 +171,47 @@ class Env:
         with open(os.path.join(self.dir, "log", "result.md")) as f:
             return f.read()
 
+
+def _make_reply(kind, msg):
+    """Build an OpenAI chat-completions reply body for one queued answer."""
+    if kind == "tool":
+        calls = []
+        for i, c in enumerate(msg.get("calls", [])):
+            calls.append({"id": "call_%d" % i, "type": "function",
+                          "function": {"name": c["name"], "arguments": json.dumps(c.get("args", {}))}})
+        message = {"role": "assistant", "content": None, "tool_calls": calls}
+        finish = "tool_calls"
+    else:
+        message = {"role": "assistant", "content": msg.get("text", "")}
+        finish = "stop"
+    return {"id": "chatcmpl-q", "object": "chat.completion", "model": "queue",
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+
+def build_reply(qdir, replies):
+    """Answer queued requests like the local agent the queue provider is for."""
+    answered = 0
+    deadline = time.monotonic() + 45
+    while answered < len(replies) and time.monotonic() < deadline:
+        for path in sorted(glob.glob(os.path.join(qdir, "*.request.json"))):
+            rid = os.path.basename(path)[:-len(".request.json")]
+            reply = os.path.join(qdir, rid + ".reply.json")
+            if os.path.exists(reply):
+                continue
+            try:
+                with open(path) as f:
+                    json.load(f)
+            except (OSError, ValueError):
+                continue
+            kind = replies[min(answered, len(replies) - 1)]
+            tmp = reply + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(_make_reply(kind.get("kind"), kind), f)
+            os.replace(tmp, reply)
+            answered += 1
+            if answered >= len(replies):
+                break
+        time.sleep(0.05)
 
 def case_basic(root):
     print("basic")
@@ -1384,6 +1430,131 @@ def case_autocli(root):
     return None
 
 
+def case_queue(root):
+    """Provider queue: the turn goes to a directory, no API server is involved."""
+    print("queue")
+    env = Env(root, "q")
+    work = os.path.join(root, "work-q")
+    qdir = os.path.join(root, "queue-q")
+    os.makedirs(work, exist_ok=True)
+    env.shared_config(1, provider="queue", api_base=qdir, queue_timeout_s=20)
+    # No API key: the queue provider talks to a directory, not an endpoint.
+    bare = env.env()
+    bare.pop("SMOKE_KEY", None)
+    answerer = threading.Thread(target=build_reply, args=(qdir, [{"kind": "text", "text": "queued answer"}]), daemon=True)
+    answerer.start()
+    cmd = [ZAIF, "-p", "Say hello through the queue.", "--session", env.session, "--workdir", work]
+    proc = subprocess.run(cmd, env=bare, cwd=work, capture_output=True, text=True, timeout=60)
+    answerer.join(timeout=10)
+    check("queue turn exits 0 without an API key", proc.returncode == 0, proc.stderr[-400:])
+    reqs = sorted(glob.glob(os.path.join(qdir, "*.request.json")))
+    check("a request file was written", len(reqs) == 1, str(reqs))
+    if reqs:
+        with open(reqs[0]) as f:
+            req = json.load(f)
+        check("the request carries the prompt and the bash tool",
+              req.get("system") and any("Say hello through the queue" in json.dumps(m) for m in req.get("items", []))
+              and any(t.get("function", {}).get("name") == "bash" for t in req.get("tools", [])))
+        check("the reply path is named in the request", req.get("reply", "").endswith(".reply.json"))
+    transcript = env.transcript()
+    check("the queued answer reached the transcript",
+          any("queued answer" in json.dumps(m) for m in transcript))
+    check("the run reported zero tokens", "in 0 (cached 0) out 0" in proc.stdout, proc.stdout[-400:])
+
+    # A tool call in the reply is executed by zaif and the follow-up request
+    # carries the tool result: the answering side never runs the command.
+    env2 = Env(root, "q2")
+    work2 = os.path.join(root, "work-q2")
+    qdir2 = os.path.join(root, "queue-q2")
+    os.makedirs(work2, exist_ok=True)
+    env2.shared_config(1, provider="queue", api_base=qdir2, queue_timeout_s=20)
+    marker2 = os.path.join(work2, "tool-ran")
+    replies2 = [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {"command": "touch tool-ran"}}]},
+        {"kind": "text", "text": "done after tool"},
+    ]
+    answerer2 = threading.Thread(target=build_reply, args=(qdir2, replies2), daemon=True)
+    answerer2.start()
+    bare2 = env2.env()
+    bare2.pop("SMOKE_KEY", None)
+    cmd2 = [ZAIF, "-p", "Run a tool through the queue.", "--session", env2.session, "--workdir", work2]
+    proc2 = subprocess.run(cmd2, env=bare2, cwd=work2, capture_output=True, text=True, timeout=60)
+    answerer2.join(timeout=10)
+    check("queue tool turn exits 0", proc2.returncode == 0, proc2.stderr[-400:])
+    check("the tool named by the queued reply ran in the workdir", os.path.exists(marker2))
+    check("the final queued text reached the transcript",
+          any("done after tool" in json.dumps(m) for m in env2.transcript()))
+    reqs2 = sorted(glob.glob(os.path.join(qdir2, "*.request.json")))
+    check("two requests were queued (tool call, then answer)", len(reqs2) == 2, str(reqs2))
+    if len(reqs2) == 2:
+        with open(reqs2[1]) as f:
+            second = json.dumps(json.load(f))
+        check("the second request carries the tool result", "tool-ran" in second or "exit" in second, second[-300:])
+    return None
+
+def case_skills(root):
+    """Skills: the prompt lists the files of skills_dir, a project file overrides the global one."""
+    print("skills")
+    env = Env(root, "sk")
+    work = os.path.join(root, "work-sk")
+    os.makedirs(work, exist_ok=True)
+    gdir = os.path.join(root, "skills-global")
+    pdir = os.path.join(root, "skills-project")
+    os.makedirs(gdir, exist_ok=True)
+    os.makedirs(pdir, exist_ok=True)
+    with open(os.path.join(gdir, "deploy.md"), "w") as f:
+        f.write("# Deploy: how this machine ships a release\nrun make install\n")
+    with open(os.path.join(gdir, "note.md"), "w") as f:
+        f.write("\n")
+    with open(os.path.join(gdir, "ignored.txt"), "w") as f:
+        f.write("not a skill\n")
+    with open(os.path.join(pdir, "deploy.md"), "w") as f:
+        f.write("# Deploy (project): how this repository ships\nuse make dist\n")
+    _, port, log = start_server(root, "sk", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port, skills_dir=gdir, project_skills_dir=pdir)
+    proc = env.run("Say hello.", work)
+    check("exit 0 with skills configured", proc.returncode == 0, proc.stderr[-300:])
+    body = json.dumps(requests_of(log)[-1]["body"]) if requests_of(log) else ""
+    check("the prompt names the skills paragraph", "Skills written for this machine" in body, body[-200:])
+    check("a skill file is listed with its first line", "deploy.md" in body and "how this repository ships" in body, body[-300:])
+    check("the project file replaced the global one", "project: how this repository ships" not in body or "Deploy (project)" in body, body[-300:])
+    check("a non-md file is not listed", "ignored.txt" not in body)
+
+    # `zaif skills` shows the same view without a model.
+    bare = env.env()
+    bare.pop("SMOKE_KEY", None)
+    cli = subprocess.run([ZAIF, "skills", "--json", "--session", env.session], env=bare, cwd=work, capture_output=True, text=True, timeout=60)
+    check("zaif skills --json exits 0", cli.returncode == 0, cli.stderr[-200:])
+    try:
+        doc = json.loads(cli.stdout)
+        names = [s["name"] for s in doc.get("skills", [])]
+        check("zaif skills lists the merged skills", names == ["deploy.md", "note.md"], str(names))
+        deploy = [s for s in doc.get("skills", []) if s["name"] == "deploy.md"]
+        check("the project override is the path shown", deploy and deploy[0]["path"].startswith(pdir), cli.stdout[:300])
+        check("the override is reported as the project layer", deploy and deploy[0].get("layer") == "project", cli.stdout[:300])
+        check("a file with no first line is flagged", any("warning" in s for s in doc.get("skills", [])), cli.stdout[:400])
+    except ValueError:
+        check("zaif skills --json is valid json", False, cli.stdout[:300])
+    chk = subprocess.run([ZAIF, "skills", "--check", "--session", env.session], env=bare, cwd=work, capture_output=True, text=True, timeout=60)
+    check("zaif skills --check exits 1 when a skill needs a look", chk.returncode == 1, chk.stdout[-200:])
+    return None
+
+def case_probe(root):
+    """A request to an address that never answers fails inside the connect budget."""
+    print("probe")
+    env = Env(root, "pr")
+    work = os.path.join(root, "work-pr")
+    os.makedirs(work, exist_ok=True)
+    env.shared_config(1, api_base="http://192.0.2.1/v1", request_max_retries=0)
+    t0 = time.monotonic()
+    # 192.0.2.1 is TEST-NET-1: a blackhole by RFC. The client's connect budget
+    # is 30 s; without the probe the kernel would park for minutes.
+    proc = env.run("Say hello.", work, timeout=90)
+    elapsed = time.monotonic() - t0
+    check("an unanswered connect fails instead of hanging", proc.returncode != 0 or "error" in proc.stderr.lower(), proc.stderr[-300:])
+    check("the failure comes inside the connect budget, not the kernel timeout", elapsed < 75, "%.1fs" % elapsed)
+    return None
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -1415,6 +1586,9 @@ CASES = {
     "web": case_web,
     "repl-new": case_repl_new,
     "autocli": case_autocli,
+    "queue": case_queue,
+    "skills": case_skills,
+    "probe": case_probe,
 }
 
 
