@@ -32,9 +32,12 @@ jobs:
             target: x86_64-linux-musl
           - os: ubuntu-latest
             target: aarch64-linux-musl
-          - os: macos-latest
+          # The macOS targets are cross-compiled on ubuntu: zig carries the
+          # macOS libc stubs, and the hosted macOS arm64 runner pool kept the
+          # aarch64-macos job queued until it was cancelled (capacity).
+          - os: ubuntu-latest
             target: x86_64-macos
-          - os: macos-latest
+          - os: ubuntu-latest
             target: aarch64-macos
     steps:
       - uses: actions/checkout@v4
