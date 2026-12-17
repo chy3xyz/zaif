@@ -28,6 +28,7 @@ explains how to change it without breaking what is already there.
 | `src/facet.zig` | persona facets: `<root>/facets/<name>.md` name validation, path, listing, and `zaif facet list/init/use` |
 | `src/memory.zig` | the long-term memory index: `memory/index.md`, note listing, and `zaif memory` |
 | `src/lifelog.zig` | the life log: one JSON line per finished task in `<root>/life.log`, and `zaif log` |
+| `src/registry.zig` | the command registry: which shell commands succeeded across runs (`<root>/command-registry.json`), the prompt note and `zaif commands` |
 | `src/zcli.zig` | the zcli bridge: zcli on PATH and whether the workdir is a zcli project |
 | `src/attach.zig` | `zaif attach`: the per-session Unix socket a REPL serves, and the client relay into it |
 | `src/capabilities.zig` | the effective capability summary and `zaif capabilities` |

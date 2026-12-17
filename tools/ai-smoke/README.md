@@ -36,6 +36,7 @@ Two layers, both run against the real `zaif` binary:
 | memory | the memory index and its note names reach the prompt; `memory_dir` overrides; `zaif memory [--json] [--init]` |
 | facet | a named facet replaces `persona.md` in the prompt and shares `<ai>/memory`; `zaif facet list --json`, `init`, `use` |
 | log | the life log gets one JSON line per finished task; `zaif log [--json] [--limit] [--session]`; `life_log: false` stops it |
+| commands | the command registry counts successful bash commands across runs (not `ls`), names the top ones in the next prompt, `zaif commands [--json]` prints it, `command_registry: false` stops both |
 | migrate | an old-style session gains `version: 1` in transcript and meta, a backup and a matching transcript sha; `--dry-run` and `--check` write nothing, the session still lists and runs |
 | attach | a running REPL serves an owner-only socket; a second CLI attaches while the lock is held, sees the reply, sends a task; Ctrl+D detaches and the socket goes away on exit |
 | capabilities | `zaif capabilities`: the effective summary in text and `--json` (sandbox none, workdir, limits, env filter, web channel, attach socket) |

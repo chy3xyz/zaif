@@ -80,6 +80,7 @@ zaif facet list [--json] [--session NAME]
 zaif facet init NAME [--session NAME]
 zaif facet use NAME [--session NAME]
 zaif log [--json] [--limit N] [--session NAME]
+zaif commands [--json]
 zaif --rm NAME
 zaif attach --session NAME
 zaif capabilities [--json] [--session NAME]
@@ -96,10 +97,11 @@ zaif migrate [--session NAME] [--dry-run] [--check]
 | `-i`, `--image PATH` | Attach an image to the prompt (repeatable) |
 | `--no-project` | Ignore the project's `AGENTS.md` for this run |
 | `--list` | List agent sessions |
-| `--json` | With `--list`, `--stats`, `facet list` or `capabilities`, print as JSON |
+| `--json` | With `--list`, `--stats`, `facet list`, `commands` or `capabilities`, print as JSON |
 | `--rm NAME` | Delete a session directory (refused while a run holds it) |
 | `attach --session NAME` | Attach another terminal to the running REPL (see below) |
 | `--stats` | Spend and token totals across every session in the AI directory |
+| `commands [--json]` | The command registry: commands that paid off before, best first (`ok` / `uses`) |
 | `migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (see below) |
 
 With `-p` the agent runs to completion and exits. Without it the REPL starts:
@@ -319,6 +321,28 @@ model does not have to make. A flat `site_command.yaml` file is not listed
   project, `zcli dev` watches a rebuild, and `zcli release` cuts a release.
   zcli is a separate MIT project (https://zcli.sh); zaif does not bundle it.
 
+- **The command registry** remembers which commands paid off, across runs and
+  sessions. After a bash tool call the command line is split at `&&`, `||`,
+  `;`, `|` and newlines into simple commands; the first word of each is
+  counted, skipping `VAR=value` assignments and wrappers such as `sudo` and
+  taking the basename of a path. Shell builtins and navigation commands
+  (`cd`, `echo`, `ls`, `cat`, `head`, `tail`, `wc`, `mkdir`, `rm`, `chmod`, ...)
+  are left out; an `autocli <site> <command>` call is recorded as that pair.
+  `uses` counts the calls that mentioned the command and `ok` how many exited
+  0. A command appearing several times in one call counts once. The file is
+  `<AI root>/command-registry.json`, owner-only, shared by every session,
+  capped at 200 commands.
+
+  The next run's prompt names the top eight (ordered by `ok`, then success
+  rate, then name) in one line, when there is something to show: `Commands
+  that have paid off before: zig (12 ok / 14), autocli hn top (5 ok / 5).`
+  The line is built once per run, so it stays in the cached prompt prefix.
+  `zaif commands [--json]` prints the whole registry; `"command_registry":
+  false` turns recording and the prompt note off. The attribution is a
+  heuristic: the parts of a compound command share the exit code of the
+  whole bash call, and a remembered command is a hint, not a guarantee that
+  it is still installed.
+
 ## Config reference
 
 A session reads its `config.json` over the shared one at the root of the AI
@@ -357,6 +381,7 @@ directory (see above), field by field.
 | `memory_dir` | session `memory/` (`<AI root>/memory` with a facet) | Long-term memory store: `index.md` plus note files; relative paths resolve from the AI directory root |
 | `memory_max_chars` | `4000` | How much of the memory index goes into the prompt (0 = all of it) |
 | `life_log` | `true` | Write one JSON line per finished task to `<AI root>/life.log`; `zaif log` reads it |
+| `command_registry` | `true` | Count successful bash commands in `<AI root>/command-registry.json` and name the top ones in the prompt; `zaif commands` reads it |
 
 Secret-looking variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
 `*_PASSWD`, `*_CREDENTIALS`) are stripped from the bash tool's environment, so
@@ -652,7 +677,10 @@ zero-token queue provider (a request file, a reply file, a tool call answered
 from the queue, no API key), skills (the prompt lists `skills_dir` files and a
 project file replaces the global one; `zaif skills --json/--check`), the zcli
 bridge (the note appears only when `zcli` is on PATH, and a zcli project found
-from a subdirectory gets the project wording), a request to an unreachable
+from a subdirectory gets the project wording), the command registry (a
+successful bash command is counted and `ls` is not; the next prompt names it,
+`zaif commands --json` shows its counts, and `command_registry: false` turns it
+off), a request to an unreachable
 address failing inside the connect budget, persona facets (a named facet
 replaces `persona.md` and shares one memory store; `zaif facet list/init/use`),
 and the attach socket (a running REPL, a second client that sees the reply and
