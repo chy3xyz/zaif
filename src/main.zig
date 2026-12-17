@@ -13,7 +13,7 @@ const lifelog = @import("lifelog.zig");
 const facet = @import("facet.zig");
 const attach = @import("attach.zig");
 
-const version = "0.3.3";
+const version = "0.4.0";
 
 const Args = struct {
     prompt: ?[]const u8 = null,
