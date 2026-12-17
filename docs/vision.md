@@ -125,3 +125,7 @@ The agent should be able to grow its own command surface:
    shipped: `<AI root>/command-registry.json` counts which commands succeeded
    across runs, `zaif commands [--json]` reads it, and the prompt names the
    ones that paid off.
+6. **1.1 (shipped)** — portable sessions: `zaif export` writes one
+   tar.gz of a session (or of every session with `--all`) with a manifest,
+   and `zaif import` restores it on another machine under the same name or
+   a new one, without the machine-local locks, sockets and backups.

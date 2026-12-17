@@ -37,6 +37,7 @@ testing kept regressing:
   log        the life log: one JSON line per finished task and `zaif log`
   commands   the command registry remembers successful bash commands and names them in the prompt
   migrate    an old-style session gains format version 1, a backup and a matching sha; --dry-run/--check write nothing
+  export     a session archive round-trips to a new AI directory, lists, runs again, refuses collisions and traversal
   attach     a second terminal attaches to a running REPL over its local socket
   capabilities  the effective capability summary: sandbox none, workdir, limits, env filter, web, attach
   release    tools/release.sh builds a named target's archive, layout and sha256
@@ -45,6 +46,7 @@ Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...
 """
 import glob
 import hashlib
+import io
 import json
 import os
 import re
@@ -2263,6 +2265,140 @@ def case_migrate(root):
           (allrun.returncode, allrun.stderr[-200:]))
     return None
 
+
+def case_export(root):
+    """Export a session to a tar.gz, delete it, import it elsewhere, list it and continue it."""
+    print("export")
+    env = Env(root, "exp")
+    work = os.path.join(root, "work-exp")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "exp", [
+        {"kind": "text", "text": "first answer"},
+        {"kind": "text", "text": "second answer"},
+    ])
+    env.shared_config(port)
+    first = env.run("remember the first task", work)
+    check("the session runs before export", first.returncode == 0, first.stderr[-300:])
+
+    archive = os.path.join(root, "exp.tar.gz")
+    out = env.cli("export", "--session", "exp", "-o", archive)
+    check("export exits 0 and writes the archive",
+          out.returncode == 0 and os.path.isfile(archive), out.stderr[-300:])
+    check("export names the session and the file it wrote",
+          "exp" in out.stdout and archive in out.stdout, out.stdout[-200:])
+    with tarfile.open(archive, "r:gz") as tf:
+        names = tf.getnames()
+        manifest = json.load(tf.extractfile("manifest.json"))
+    check("the archive manifest carries format, version, date and session name",
+          manifest.get("kind") == "zaif-session-export" and manifest.get("format") == 1
+          and manifest.get("sessions") == ["exp"] and bool(manifest.get("zaif_version"))
+          and isinstance(manifest.get("created_at"), int), manifest)
+    check("the archive has the session files",
+          "sessions/exp/config.json" in names and "sessions/exp/transcript.json" in names
+          and "sessions/exp/state/meta.json" in names, names[:30])
+    check("the archive skips runtime files",
+          not any("session.lock" in n or "last_good" in n or n.endswith("attach.sock")
+                  or n.endswith(".tmp") for n in names), names)
+
+    rm = env.cli("--rm", "exp")
+    check("--rm deletes the session after export",
+          rm.returncode == 0 and not os.path.exists(env.dir), rm.stderr[-200:])
+
+    ai2 = os.path.join(root, "ai-export-new")
+    env2 = dict(env.env(), ZAIF_AI_DIR=ai2)
+    imp = subprocess.run([ZAIF, "import", archive], env=env2, capture_output=True,
+                         text=True, timeout=60)
+    check("import exits 0 into a fresh AI directory", imp.returncode == 0, imp.stderr[-300:])
+    check("import names the restored session", "exp" in imp.stdout, imp.stdout[-200:])
+    check("the imported session directory exists", os.path.isdir(os.path.join(ai2, "exp")))
+
+    listed = subprocess.run([ZAIF, "--list", "--json"], env=env2, capture_output=True,
+                            text=True, timeout=60)
+    try:
+        rows = [r for r in json.loads(listed.stdout) if r.get("name") == "exp"]
+    except ValueError:
+        rows = []
+    check("--list sees the imported session with its turns",
+          listed.returncode == 0 and len(rows) == 1 and rows[0].get("turns", 0) >= 1
+          and rows[0].get("model") == "deepseek-chat", listed.stdout[:300])
+
+    file_mode = os.stat(os.path.join(ai2, "exp", "transcript.json")).st_mode & 0o777
+    dir_mode = os.stat(os.path.join(ai2, "exp")).st_mode & 0o777
+    check("imported files are owner-only", file_mode == 0o600 and dir_mode == 0o700,
+          (oct(file_mode), oct(dir_mode)))
+
+    cont = subprocess.run([ZAIF, "-p", "continue after the import", "--session", "exp",
+                           "--workdir", work], env=env2, capture_output=True, text=True,
+                          timeout=90)
+    check("the imported session still runs", cont.returncode == 0, cont.stderr[-300:])
+    with open(os.path.join(ai2, "exp", "transcript.json")) as f:
+        text = json.dumps(json.load(f))
+    check("the old transcript is kept and the new task appended",
+          "remember the first task" in text and "first answer" in text
+          and "continue after the import" in text and "second answer" in text, text[:300])
+    check("the imported session used the provider again", len(requests_of(log)) >= 2,
+          len(requests_of(log)))
+
+    clash = subprocess.run([ZAIF, "import", archive], env=env2, capture_output=True,
+                           text=True, timeout=60)
+    check("import refuses an existing session", clash.returncode == 1 and "SessionExists" in clash.stderr,
+          clash.stderr[-200:])
+    forced = subprocess.run([ZAIF, "import", archive, "--force"], env=env2, capture_output=True,
+                            text=True, timeout=60)
+    check("--force replaces the existing session", forced.returncode == 0, forced.stderr[-200:])
+
+    renamed = subprocess.run([ZAIF, "import", archive, "--session", "exp-copy"], env=env2,
+                             capture_output=True, text=True, timeout=60)
+    check("import --session renames a single-session archive",
+          renamed.returncode == 0 and os.path.isdir(os.path.join(ai2, "exp-copy")),
+          renamed.stderr[-200:])
+
+    all_archive = os.path.join(root, "exp-all.tar.gz")
+    allout = subprocess.run([ZAIF, "export", "--all", "-o", all_archive, "--json"], env=env2,
+                            capture_output=True, text=True, timeout=60)
+    try:
+        report = json.loads(allout.stdout)
+    except ValueError:
+        report = {}
+    check("export --all --json reports every session",
+          allout.returncode == 0 and sorted(report.get("sessions", [])) == ["exp", "exp-copy"],
+          allout.stdout[:200])
+    with tarfile.open(all_archive, "r:gz") as tf:
+        all_manifest = json.load(tf.extractfile("manifest.json"))
+    check("one --all archive holds both sessions",
+          sorted(all_manifest.get("sessions", [])) == ["exp", "exp-copy"], all_manifest)
+
+    ai3 = os.path.join(root, "ai-export-all")
+    env3 = dict(env.env(), ZAIF_AI_DIR=ai3)
+    impall = subprocess.run([ZAIF, "import", all_archive], env=env3, capture_output=True,
+                            text=True, timeout=60)
+    check("import restores an --all archive",
+          impall.returncode == 0 and os.path.isdir(os.path.join(ai3, "exp"))
+          and os.path.isdir(os.path.join(ai3, "exp-copy")), impall.stderr[-200:])
+
+    # A hand-made archive with a path that would escape the session directory
+    # must be refused before anything is written.
+    evil = os.path.join(root, "exp-evil.tar.gz")
+    evil_manifest = json.dumps({"kind": "zaif-session-export", "format": 1,
+                                "zaif_version": "x", "created_at": 0,
+                                "sessions": ["evil"]}).encode()
+    with tarfile.open(evil, "w:gz") as tf:
+        mi = tarfile.TarInfo("manifest.json")
+        mi.size = len(evil_manifest)
+        tf.addfile(mi, io.BytesIO(evil_manifest))
+        payload = b"escaped"
+        pi = tarfile.TarInfo("sessions/evil/../../escape.txt")
+        pi.size = len(payload)
+        tf.addfile(pi, io.BytesIO(payload))
+    rejected = subprocess.run([ZAIF, "import", evil], env=env3, capture_output=True,
+                              text=True, timeout=60)
+    check("import refuses a traversal path",
+          rejected.returncode == 1 and "UnsafeArchivePath" in rejected.stderr, rejected.stderr[-200:])
+    check("the refused archive wrote nothing",
+          not os.path.exists(os.path.join(root, "escape.txt"))
+          and not os.path.exists(os.path.join(ai3, "evil")))
+    return None
+
 def case_attach(root):
     """A running REPL serves a local socket: a second CLI attaches while the lock is held."""
     print("attach")
@@ -2578,6 +2714,7 @@ CASES = {
     "log": case_log,
     "commands": case_commands,
     "migrate": case_migrate,
+    "export": case_export,
     "attach": case_attach,
     "capabilities": case_capabilities,
     "release": case_release,
