@@ -31,6 +31,7 @@ testing kept regressing:
   probe      a request to an unreachable endpoint fails inside the connect budget
   persona    the session persona.md reaches the system prompt; persona_file overrides it
   memory     the memory index and its notes reach the prompt; memory_dir overrides it
+  facet      a named persona facet replaces persona.md and shares one memory store
   log        the life log: one JSON line per finished task and `zaif log`
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
@@ -1629,6 +1630,143 @@ def case_persona(root):
     check("a blank persona file adds no persona block", "## Persona" not in sys3, sys3[-200:])
     return None
 
+def case_facet(root):
+    """Persona facets: a named voice replaces persona.md and shares one memory store."""
+    print("facet")
+    env = Env(root, "fa")
+    work = os.path.join(root, "work-fa")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "fa", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+
+    # Before a facet is set, the session's own persona.md is the persona.
+    with open(os.path.join(env.dir, "persona.md"), "w") as f:
+        f.write("# Persona\nYou are a patient teacher who answers in short sentences.\n")
+    proc = env.run("Say hello.", work)
+    check("exit 0 with a session persona", proc.returncode == 0, proc.stderr[-300:])
+    sys0 = system_text(requests_of(log)[-1]["body"])
+    check("the session persona reaches the prompt", "patient teacher" in sys0, sys0[-200:])
+
+    # Prepare a session-only memory fact and a shared facet memory fact.
+    session_mem = os.path.join(env.dir, "memory")
+    os.makedirs(session_mem, exist_ok=True)
+    with open(os.path.join(session_mem, "index.md"), "w") as f:
+        f.write("- SESSION-ONLY fact: never shown with a facet\n")
+    shared_mem = os.path.join(env.ai, "memory")
+    os.makedirs(shared_mem, exist_ok=True)
+    with open(os.path.join(shared_mem, "index.md"), "w") as f:
+        f.write("- SHARED-FACET fact: one store for every facet\n")
+
+    facets = os.path.join(env.ai, "facets")
+    os.makedirs(facets, exist_ok=True)
+    facet_file = os.path.join(facets, "engineer.md")
+    with open(facet_file, "w") as f:
+        f.write("# Engineer\nYou are a terse engineer who prefers numbers and code.\n")
+    env.config(facet="engineer")
+
+    proc = env.run("Say hello again.", work)
+    check("exit 0 with a facet", proc.returncode == 0, proc.stderr[-300:])
+    sys1 = system_text(requests_of(log)[-1]["body"])
+    check("the facet text replaces persona.md in the system prompt",
+          "terse engineer" in sys1 and "patient teacher" not in sys1, sys1[-300:])
+    check("the facet is read as the Persona block", "## Persona" in sys1)
+    check("stderr names the facet file", "engineer.md" in proc.stderr and "facet" in proc.stderr, proc.stderr[-200:])
+    check("a facet session reads the shared memory at the AI root",
+          "SHARED-FACET fact" in sys1 and "SESSION-ONLY fact" not in sys1, sys1[-300:])
+    check("the prompt names the shared memory directory", "Directory: " + shared_mem in sys1)
+    check("the shared memory directory is owner-only",
+          os.stat(shared_mem).st_mode & 0o777 == 0o700, oct(os.stat(shared_mem).st_mode & 0o777))
+
+    doc = json.loads(env.cli("memory", "--json", "--session", env.session).stdout)
+    check("zaif memory reports the facet as the source",
+          doc.get("source") == "facet" and doc.get("dir") == shared_mem, json.dumps(doc)[:250])
+    doc = json.loads(env.cli("persona", "--json", "--session", env.session).stdout)
+    check("zaif persona reports the facet file as the persona",
+          doc.get("source") == "facet" and "terse engineer" in doc.get("text", ""), json.dumps(doc)[:250])
+
+    listing = env.cli("facet", "list", "--json")
+    try:
+        doc = json.loads(listing.stdout)
+        rows = {r.get("name"): r for r in doc.get("facets", [])}
+        check("zaif facet list --json lists the facet file",
+              doc.get("dir") == facets and "engineer" in rows, listing.stdout[:300])
+        row = rows.get("engineer", {})
+        check("the facet row carries path, summary and exists",
+              row.get("path") == facet_file and row.get("summary") == "Engineer" and row.get("exists") is True,
+              str(row)[:250])
+    except ValueError:
+        check("zaif facet list --json is valid json", False, listing.stdout[:200])
+    doc = json.loads(env.cli("facet", "list", "--json", "--session", env.session).stdout)
+    check("zaif facet list --session marks the selected facet", doc.get("selected") == "engineer", str(doc)[:200])
+    text = env.cli("facet", "list").stdout
+    check("zaif facet list prints the name and summary", "engineer" in text and "Engineer" in text, text[:200])
+
+    # facet use writes the session config and names the file a run will read.
+    fb = Env(root, "fb")
+    os.makedirs(fb.dir, exist_ok=True)
+    with open(os.path.join(fb.dir, "config.json"), "w") as f:
+        json.dump({"max_turns": 7}, f)
+    used = env.cli("facet", "use", "engineer", "--session", "fb")
+    check("zaif facet use exits 0", used.returncode == 0, used.stderr[-300:])
+    check("zaif facet use says which file will be read", facet_file in used.stderr, used.stderr[-300:])
+    with open(os.path.join(fb.dir, "config.json")) as f:
+        cfg = json.load(f)
+    check("zaif facet use writes facet into the session config", cfg.get("facet") == "engineer", str(cfg)[:200])
+    check("zaif facet use leaves the other config keys alone", cfg.get("max_turns") == 7, str(cfg)[:200])
+    proc = fb.run("Say hello from fb.", work)
+    check("the session switched with facet use reads the facet",
+          proc.returncode == 0 and "terse engineer" in system_text(requests_of(log)[-1]["body"]), proc.stderr[-300:])
+
+    missing = env.cli("facet", "use", "nobody", "--session", "fb")
+    check("zaif facet use refuses a facet whose file does not exist",
+          missing.returncode != 0 and "nobody.md" in missing.stderr, missing.stderr[-300:])
+
+    # zaif facet init writes a starter template; until edited it is not a persona.
+    init = env.cli("facet", "init", "writer", "--session", env.session)
+    writer = os.path.join(facets, "writer.md")
+    check("zaif facet init writes a starter facet file", init.returncode == 0 and os.path.exists(writer), init.stderr[-200:])
+    check("the starter facet is owner-only", os.stat(writer).st_mode & 0o777 == 0o600,
+          oct(os.stat(writer).st_mode & 0o777))
+    env.config(facet="writer")
+    proc = env.run("Say hello to the writer.", work)
+    sys2 = system_text(requests_of(log)[-1]["body"])
+    check("an unedited facet template is not a persona", proc.returncode == 0 and "## Persona" not in sys2, sys2[-200:])
+    check("a blank facet gets a stderr note and no persona block",
+          "facet \"writer\"" in proc.stderr and "no persona block" in proc.stderr, proc.stderr[-300:])
+
+    # An invalid name is refused with exit code 2, never treated as a path.
+    bad = env.cli("facet", "init", "../evil")
+    check("zaif facet init rejects an invalid name with exit 2",
+          bad.returncode == 2 and "invalid facet name" in bad.stderr, bad.stderr[-200:])
+    with open(os.path.join(env.dir, "config.json")) as f:
+        cfg = json.load(f)
+    cfg["facet"] = "../evil"
+    with open(os.path.join(env.dir, "config.json"), "w") as f:
+        json.dump(cfg, f)
+    before = len(requests_of(log))
+    proc = env.run("This must not run.", work)
+    check("a run with an invalid facet name exits 2 before a request",
+          proc.returncode == 2 and "invalid facet name" in proc.stderr and len(requests_of(log)) == before,
+          proc.stderr[-300:])
+
+    # A facet whose file is missing adds no persona block, with a note.
+    env.config(facet="ghost")
+    proc = env.run("Say hello to nobody.", work)
+    sys3 = system_text(requests_of(log)[-1]["body"])
+    check("a missing facet file leaves no persona block", proc.returncode == 0 and "## Persona" not in sys3, sys3[-200:])
+    check("a missing facet file is noted on stderr", "ghost" in proc.stderr and "no file at" in proc.stderr, proc.stderr[-300:])
+
+    # facets_dir moves the directory, relative to the AI root.
+    voices = os.path.join(env.ai, "voices")
+    os.makedirs(voices, exist_ok=True)
+    with open(os.path.join(voices, "analyst.md"), "w") as f:
+        f.write("# Analyst\nYou are a calm analyst who shows the evidence first.\n")
+    env.config(facet="analyst", facets_dir="voices")
+    proc = env.run("Say hello to the analyst.", work)
+    sys4 = system_text(requests_of(log)[-1]["body"])
+    check("facets_dir overrides the facets directory", "calm analyst" in sys4, sys4[-200:])
+    return None
+
 def case_memory(root):
     """The memory index: the agent's curated index.md reaches the prompt; memory_dir overrides it."""
     print("memory")
@@ -1772,6 +1910,7 @@ CASES = {
     "probe": case_probe,
     "persona": case_persona,
     "memory": case_memory,
+    "facet": case_facet,
     "log": case_log,
 }
 

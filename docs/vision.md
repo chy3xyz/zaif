@@ -35,10 +35,10 @@ in the session directory) is the person's document of values, tone and
 standing instructions, read into the system prompt; `instruction` is the
 one-line version. The long-term memory index (`memory/index.md`) is the
 agent-curated index of what it learned, with note files it reads on demand.
-The direction:
-
-- multiple persona facets (DID-style identities) that share one memory store
-  but keep distinct voices, for people who work in more than one mode.
+Named persona facets (DID-style identities) cover people who work in more than
+one mode: each `<AI root>/facets/<name>.md` is its own voice, chosen by
+`facet` in the session config, while every facet shares one memory store at
+`<AI root>/memory`.
 
 The life log (`<root>/life.log`) records what was done, for which project,
 with which outcome: one JSON line per finished task.
@@ -87,8 +87,9 @@ The agent should be able to grow its own command surface:
    `memory/index.md` in the session directory (or `memory_dir`) is the
    long-term index the agent curates, shown in the system prompt with its
    note files, with `zaif memory [--init]`; and the life log: one JSON line per
-   finished task in `life.log` (`zaif log`).
+   finished task in `life.log` (`zaif log`); and persona facets: a named
+   `<AI root>/facets/<name>.md` voice picked by `facet` replaces
+   `persona.md` and shares `<AI root>/memory` (`zaif facet list/init/use`).
 5. **1.0** — stable session format, migration tools, packaging (macOS/Linux
    release artifacts), and a documented capability model. Still open:
-   multiple persona facets, attach to a running agent from the CLI and the
-   zcli bridge.
+   attach to a running agent from the CLI and the zcli bridge.

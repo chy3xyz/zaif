@@ -34,12 +34,14 @@ pub const Note = struct {
 };
 
 /// Where this session keeps its memory: `memory_dir` when set (absolute, or
-/// relative to the AI directory root), else <session dir>/memory.
+/// relative to the AI directory root), else <AI root>/memory when a facet is
+/// set (facets share one store), else <session dir>/memory.
 pub fn dirFor(alloc: std.mem.Allocator, base: []const u8, session_dir: []const u8, cfg: config.Config) ![]const u8 {
     if (cfg.memory_dir) |d| if (d.len > 0) {
         if (std.fs.path.isAbsolute(d)) return alloc.dupe(u8, d);
         return std.fmt.allocPrint(alloc, "{s}/{s}", .{ base, d });
     };
+    if (cfg.facet) |name| if (name.len > 0) return std.fmt.allocPrint(alloc, "{s}/memory", .{base});
     return std.fmt.allocPrint(alloc, "{s}/memory", .{session_dir});
 }
 
@@ -154,6 +156,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
     const cfg = try config.loadSessionConfig(a, base, cfg_path, io);
     const dir = try dirFor(a, base, session_dir, cfg);
     const from_config = cfg.memory_dir != null and cfg.memory_dir.?.len > 0;
+    const via_facet = !from_config and cfg.facet != null and cfg.facet.?.len > 0;
     const index_path = try indexPath(a, dir);
 
     if (opts.init) {
@@ -188,7 +191,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
         try om.put(a, "session", .{ .string = name });
         try om.put(a, "dir", .{ .string = dir });
         try om.put(a, "index_path", .{ .string = index_path });
-        try om.put(a, "source", .{ .string = if (from_config) "memory_dir" else "session" });
+        try om.put(a, "source", .{ .string = if (from_config) "memory_dir" else if (via_facet) "facet" else "session" });
         try om.put(a, "exists", .{ .bool = file_exists });
         try om.put(a, "has_memory", .{ .bool = note != null });
         if (note) |n| {
@@ -203,7 +206,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
         try w.writeAll("\n");
     } else if (note) |n| {
         try w.print("memory index: {s}\n", .{n.path});
-        try w.print("source: {s}\n", .{if (from_config) "memory_dir in config.json" else "<session dir>/memory"});
+        try w.print("source: {s}\n", .{if (from_config) "memory_dir in config.json" else if (via_facet) "facet (shared memory store)" else "<session dir>/memory"});
         try w.print("chars: {d}{s}\n", .{ n.chars, if (n.truncated) " (clipped to memory_max_chars)" else "" });
         if (notes.len > 0) {
             try w.writeAll("notes:");
@@ -259,6 +262,17 @@ test "the memory directory defaults to the session's memory folder" {
     const absolute = try dirFor(gpa, "/ai", "/ai/work", cfg);
     defer gpa.free(absolute);
     try std.testing.expectEqualStrings("/var/lib/zaif/memory", absolute);
+
+    // A facet shares one store at the AI root; an explicit memory_dir still wins.
+    cfg = .{ .facet = "engineer" };
+    const facet_shared = try dirFor(gpa, "/ai", "/ai/work", cfg);
+    defer gpa.free(facet_shared);
+    try std.testing.expectEqualStrings("/ai/memory", facet_shared);
+
+    cfg.memory_dir = "/var/lib/zaif/memory";
+    const facet_explicit = try dirFor(gpa, "/ai", "/ai/work", cfg);
+    defer gpa.free(facet_explicit);
+    try std.testing.expectEqualStrings("/var/lib/zaif/memory", facet_explicit);
 }
 
 test "the index is loaded, clipped, and the template is not a memory" {

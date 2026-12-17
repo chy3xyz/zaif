@@ -33,6 +33,7 @@ Two layers, both run against the real `zaif` binary:
 | probe | a request to a blackholed address fails inside the connect budget instead of parking |
 | persona | `persona.md` and `persona_file` reach the system prompt; `zaif persona [--json] [--init]` |
 | memory | the memory index and its note names reach the prompt; `memory_dir` overrides; `zaif memory [--json] [--init]` |
+| facet | a named facet replaces `persona.md` in the prompt and shares `<ai>/memory`; `zaif facet list --json`, `init`, `use` |
 | log | the life log gets one JSON line per finished task; `zaif log [--json] [--limit] [--session]`; `life_log: false` stops it |
 
 Requirements: `python3`, and a built binary at `zig-out/bin/zaif`

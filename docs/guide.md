@@ -52,6 +52,9 @@ zaif persona [--json] [--session NAME]
 zaif persona --init [--session NAME]
 zaif memory [--json] [--session NAME]
 zaif memory --init [--session NAME]
+zaif facet list [--json] [--session NAME]
+zaif facet init NAME [--session NAME]
+zaif facet use NAME [--session NAME]
 zaif log [--json] [--limit N] [--session NAME]
 zaif --rm NAME
 ```
@@ -66,7 +69,7 @@ zaif --rm NAME
 | `-i`, `--image PATH` | Attach an image to the prompt (repeatable) |
 | `--no-project` | Ignore the project's `AGENTS.md` for this run |
 | `--list` | List agent sessions |
-| `--json` | With `--list` or `--stats`, print the numbers as JSON |
+| `--json` | With `--list`, `--stats` or `facet list`, print as JSON |
 | `--rm NAME` | Delete a session directory (refused while a run holds it) |
 | `--stats` | Spend and token totals across every session in the AI directory |
 
@@ -149,6 +152,21 @@ struggling hears about the tool and a run that is going well never does.
   (absolute, or relative to the AI directory root); without it the session's
   own `persona.md` is used. `persona_max_chars` (default 4000) clips a long
   file with a note that says where the rest is.
+- **Persona facets** are named voices, one `<AI root>/facets/<name>.md` per
+  facet in the same format as `persona.md`. Set `facet: "engineer"` in the
+  session config (or run `zaif facet use engineer --session work`) and that
+  file is the `## Persona` block in place of `persona.md` / `persona_file`.
+  A facet session's default memory store is `<AI root>/memory`, shared by
+  every facet; an explicit `memory_dir` still wins. `facets_dir` moves the
+  facet files (relative to the AI directory root). Names are 1-32 chars of
+  `a-z0-9._-`, not starting with `.`; any other name is refused with exit
+  code 2. `zaif facet list [--json] [--session NAME]` shows each facet's
+  name, path, first line and whether the file exists, and which one the
+  session selected; `zaif facet init NAME` writes a starter file that is not
+  a persona until edited; `zaif facet use NAME --session NAME` writes
+  `facet` into that session's `config.json` (creating the directory if
+  needed, other keys kept) and prints the file a run will read. A missing or
+  blank facet file adds no persona block and prints a note to stderr.
 - `memory/index.md` in the session directory is the long-term memory index
   the agent curates across runs: one line per thing worth remembering next
   time. It becomes a `## Memory index` block of the system prompt; `*.md` note
@@ -175,9 +193,7 @@ struggling hears about the tool and a run that is going well never does.
   and spend, and `result.md` records what a run did and which files it
   changed.
 
-Planned: multiple persona facets (DID-style identities) sharing one memory
-store. Memory stays plain files under the session directory, readable and
-portable.
+Memory stays plain files on disk, readable and portable.
 
 ## Self-extending CLI
 
@@ -239,7 +255,9 @@ directory (see above), field by field.
 | `project_max_chars` | `8000` | How much of that file goes into the prompt (0 = all of it) |
 | `persona_file` | session `persona.md` | Persona document to use instead; relative paths resolve from the AI directory root |
 | `persona_max_chars` | `4000` | How much of the persona file goes into the prompt (0 = all of it) |
-| `memory_dir` | session `memory/` | Long-term memory store: `index.md` plus note files; relative paths resolve from the AI directory root |
+| `facet` | unset | Name of a persona facet: its file replaces `persona.md`/`persona_file` as the `## Persona` block, and the default memory store becomes `<AI root>/memory` |
+| `facets_dir` | `<AI root>/facets` | Directory of `<name>.md` facet files; relative paths resolve from the AI directory root |
+| `memory_dir` | session `memory/` (`<AI root>/memory` with a facet) | Long-term memory store: `index.md` plus note files; relative paths resolve from the AI directory root |
 | `memory_max_chars` | `4000` | How much of the memory index goes into the prompt (0 = all of it) |
 | `life_log` | `true` | Write one JSON line per finished task to `<AI root>/life.log`; `zaif log` reads it |
 
@@ -536,7 +554,9 @@ out-of-range number in `config.json` leaves the defaults in force), the
 zero-token queue provider (a request file, a reply file, a tool call answered
 from the queue, no API key), skills (the prompt lists `skills_dir` files and a
 project file replaces the global one; `zaif skills --json/--check`), and a
-request to an unreachable address failing inside the connect budget.
+request to an unreachable address failing inside the connect budget, and
+persona facets (a named facet replaces `persona.md` and shares one memory
+store; `zaif facet list/init/use`).
 
 For model capability rather than harness behaviour, `tools/ai-smoke/live.py`
 runs four graded tasks against a real provider (it spends tokens; see

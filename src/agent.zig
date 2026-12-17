@@ -41,6 +41,7 @@ const context = @import("context.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
 const lifelog = @import("lifelog.zig");
+const facet = @import("facet.zig");
 
 pub const Config = config.Config;
 const getStr = config.getStr;
@@ -1582,9 +1583,18 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
     if (cfg.workdir == null) {
         cfg.workdir = try alloc.dupe(u8, currentDirAlloc(alloc) orelse ".");
     }
+    // A facet name becomes a file name, so reject anything that could leave
+    // the facets directory before it reaches a path.
+    if (facet.configured(cfg)) |fname| {
+        if (!facet.validName(fname)) {
+            stderrPrint("zaif: invalid facet name \"{s}\": use 1-32 lowercase letters, digits, '.', '_' or '-', not starting with '.'\n", .{fname});
+            return 2;
+        }
+    }
 
     // The long-term memory index lives in <session dir>/memory by default, or
-    // wherever memory_dir points. Make it owner-only like the session itself.
+    // wherever memory_dir points; a facet session shares <AI root>/memory.
+    // Make it owner-only like the session itself.
     const memory_dir = try memory.dirFor(alloc, paths.base, paths.dir, cfg);
     defer alloc.free(memory_dir);
     ensureDirAll(alloc, memory_dir);
@@ -1721,21 +1731,36 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         null
     else
         try loadProjectInstructions(alloc, io, cfg.workdir.?, cfg.project_file, cfg.project_max_chars);
-    // The persona file: the person's document (values, tone, standing
-    // instructions) for this session. <session dir>/persona.md unless
-    // persona_file points elsewhere; read once per run.
-    const persona_path = try persona.pathFor(alloc, paths.base, paths.dir, cfg);
+    // The persona document: a named facet when the config says so, else the
+    // session's persona.md or persona_file. Read once per run. A facet also
+    // moves the default memory store to <AI root>/memory (memory.dirFor).
+    const facet_name = facet.configured(cfg);
+    const persona_path = if (facet_name) |fname|
+        try facet.pathFor(alloc, paths.base, cfg, fname)
+    else
+        try persona.pathFor(alloc, paths.base, paths.dir, cfg);
     defer alloc.free(persona_path);
     const persona_note: ?persona.Note = persona.load(alloc, io, persona_path, cfg.persona_max_chars) catch |err| blk: {
-        stderrPrint("zaif: cannot read persona file {s}: {s}\n", .{ persona_path, @errorName(err) });
+        stderrPrint("zaif: cannot read {s} {s}: {s}\n", .{ if (facet_name != null) "facet file" else "persona file", persona_path, @errorName(err) });
         break :blk null;
     };
     defer if (persona_note) |p| alloc.free(p.text);
-    if (persona_note) |p| stderrPrint("[harness] persona: {s} ({d} chars{s})\n", .{
-        p.path,
-        p.chars,
-        if (p.truncated) ", truncated" else "",
-    });
+    if (persona_note) |p| {
+        stderrPrint("[harness] {s}: {s} ({d} chars{s})\n", .{
+            if (facet_name != null) "facet" else "persona",
+            p.path,
+            p.chars,
+            if (p.truncated) ", truncated" else "",
+        });
+    } else if (facet_name) |fname| {
+        // A configured facet that is missing or blank is worth a note: the run
+        // still works, but the voice the settings promise is not there.
+        if (Io.Dir.cwd().access(io, persona_path, .{})) |_| {
+            stderrPrint("[harness] facet \"{s}\": {s} is blank or still the --init template; no persona block\n", .{ fname, persona_path });
+        } else |_| {
+            stderrPrint("[harness] facet \"{s}\": no file at {s}; no persona block\n", .{ fname, persona_path });
+        }
+    }
     // The long-term memory index the agent curates across runs, plus the
     // names of the note files beside it. Read once per run, like the persona.
     const memory_note: ?memory.Note = memory.loadIndex(alloc, io, memory_dir, cfg.memory_max_chars) catch |err| blk: {
@@ -2087,5 +2112,6 @@ test {
     _ = @import("skills.zig");
     _ = @import("persona.zig");
     _ = @import("memory.zig");
+    _ = @import("facet.zig");
     _ = @import("lifelog.zig");
 }

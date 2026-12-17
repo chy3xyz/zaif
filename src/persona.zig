@@ -3,11 +3,13 @@
 //! `instruction` in config.json is one line; a persona file is the document.
 //! It lives at <session dir>/persona.md, or wherever `persona_file` points
 //! (relative paths resolve against the AI directory root). It is read once per
-//! run and becomes a `## Persona` block of the system prompt.
+//! run and becomes a `## Persona` block of the system prompt. When the session
+//! config names a facet, that facet file is the persona instead.
 
 const std = @import("std");
 const Io = std.Io;
 const config = @import("config.zig");
+const facet = @import("facet.zig");
 const prompt_text = @import("prompt.zig");
 const session_mod = @import("session.zig");
 
@@ -51,8 +53,10 @@ pub fn load(alloc: std.mem.Allocator, io: Io, path: []const u8, max_chars: usize
         else => return err,
     };
     defer alloc.free(text);
-    if (std.mem.trim(u8, text, " \t\r\n").len == 0) return null;
-    if (std.mem.eql(u8, std.mem.trim(u8, text, " \t\r\n"), std.mem.trim(u8, template, " \t\r\n"))) return null;
+    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    if (std.mem.eql(u8, trimmed, std.mem.trim(u8, template, " \t\r\n")) or
+        std.mem.eql(u8, trimmed, std.mem.trim(u8, facet.template, " \t\r\n"))) return null;
     const clipped = try prompt_text.clipProjectText(alloc, text, max_chars);
     // clipProjectText may return the input slice; the Note owns its text.
     const owned = if (clipped.ptr == text.ptr) try alloc.dupe(u8, clipped) else clipped;
@@ -93,10 +97,22 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
     const session_dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ base, name });
     const cfg_path = try std.fmt.allocPrint(a, "{s}/config.json", .{session_dir});
     const cfg = try config.loadSessionConfig(a, base, cfg_path, io);
-    const path = try pathFor(a, base, session_dir, cfg);
-    const from_config = cfg.persona_file != null and cfg.persona_file.?.len > 0;
+    const facet_name = facet.configured(cfg);
+    if (facet_name) |fname| {
+        if (!facet.validName(fname)) {
+            std.debug.print("zaif: invalid facet name \"{s}\": use 1-32 lowercase letters, digits, '.', '_' or '-', not starting with '.'\n", .{fname});
+            return 2;
+        }
+    }
+    const path = if (facet_name) |fname| try facet.pathFor(a, base, cfg, fname) else try pathFor(a, base, session_dir, cfg);
+    const from_config = facet_name == null and cfg.persona_file != null and cfg.persona_file.?.len > 0;
+    const source: []const u8 = if (facet_name != null) "facet" else if (from_config) "persona_file" else "session";
 
     if (opts.init) {
+        if (facet_name) |fname| {
+            std.debug.print("zaif: session {s} uses facet \"{s}\"; write it with: zaif facet init {s}\n", .{ name, fname, fname });
+            return 1;
+        }
         if (Io.Dir.cwd().access(io, path, .{})) |_| {
             std.debug.print("zaif: persona file already exists: {s}\n", .{path});
             return 1;
@@ -132,7 +148,8 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
         try om.put(a, "session", .{ .string = name });
         try om.put(a, "exists", .{ .bool = file_exists });
         try om.put(a, "has_persona", .{ .bool = note != null });
-        try om.put(a, "source", .{ .string = if (from_config) "persona_file" else "session" });
+        try om.put(a, "source", .{ .string = source });
+        if (facet_name) |fname| try om.put(a, "facet", .{ .string = fname });
         if (note) |n| {
             try om.put(a, "chars", .{ .integer = @intCast(n.chars) });
             try om.put(a, "truncated", .{ .bool = n.truncated });
@@ -142,7 +159,13 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
         try w.writeAll("\n");
     } else if (note) |n| {
         try w.print("persona: {s}\n", .{n.path});
-        try w.print("source: {s}\n", .{if (from_config) "persona_file in config.json" else "<session dir>/persona.md"});
+        if (facet_name) |fname| {
+            try w.print("source: facet \"{s}\" ({s})\n", .{ fname, path });
+        } else if (from_config) {
+            try w.writeAll("source: persona_file in config.json\n");
+        } else {
+            try w.writeAll("source: <session dir>/persona.md\n");
+        }
         try w.print("chars: {d}{s}\n\n", .{ n.chars, if (n.truncated) " (clipped to persona_max_chars)" else "" });
         try w.writeAll(n.text);
         if (!std.mem.endsWith(u8, n.text, "\n")) try w.writeAll("\n");
@@ -150,8 +173,13 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
         try w.print("the persona file at {s} is blank or still the --init template\n", .{path});
         try w.print("edit it to give session {s} a persona\n", .{name});
     } else {
-        try w.print("no persona file at {s}\n", .{path});
-        try w.print("write one with: zaif persona --init --session {s}\n", .{name});
+        if (facet_name) |fname| {
+            try w.print("no facet file at {s}\n", .{path});
+            try w.print("write one with: zaif facet init {s}\n", .{fname});
+        } else {
+            try w.print("no persona file at {s}\n", .{path});
+            try w.print("write one with: zaif persona --init --session {s}\n", .{name});
+        }
     }
     stdoutWrite(aw.written());
     return 0;

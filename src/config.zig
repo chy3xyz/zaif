@@ -64,6 +64,14 @@ pub const Config = struct {
     persona_file: ?[]const u8 = null,
     /// How many chars of the persona file reach the system prompt (0 = all).
     persona_max_chars: usize = 4000,
+    /// A named persona facet: the text of <facets dir>/<name>.md replaces the
+    /// session's persona.md (or persona_file) as the "## Persona" block, and
+    /// the default memory store becomes <AI root>/memory, shared by every
+    /// facet.
+    facet: ?[]const u8 = null,
+    /// Directory of facet files. Null = <AI root>/facets. A relative path is
+    /// resolved against the AI directory root.
+    facets_dir: ?[]const u8 = null,
     /// Directory of the agent's long-term memory: index.md plus note files.
     /// Null = <session dir>/memory. A relative path is resolved against the
     /// AI directory root (set it in the shared config to share one store
