@@ -535,6 +535,7 @@ fn fetch(io: std.Io, port: u16, request: []const u8, out: []u8) ![]const u8 {
     const address = try std.Io.net.IpAddress.parse("127.0.0.1", port);
     var stream = try address.connect(io, .{ .mode = .stream });
     defer stream.close(io);
+    armTestReadTimeout(&stream);
 
     var wbuf: [1024]u8 = undefined;
     var writer = stream.writer(io, &wbuf);
@@ -552,6 +553,37 @@ fn fetch(io: std.Io, port: u16, request: []const u8, out: []u8) ![]const u8 {
 }
 
 /// A masked text frame, the way a browser sends one.
+/// Read the HTTP response head one byte at a time.
+///
+/// The gateway writes the 101 and then the first frame (the read-only notice)
+/// as separate writes, and TCP may deliver both in one read. A larger read
+/// here would swallow the start of the notice frame and the next frame read
+/// would block forever.
+fn readUpgradeHead(io: std.Io, stream: *std.Io.net.Stream, head: []u8) !usize {
+    var got: usize = 0;
+    while (got < head.len) {
+        if (std.mem.indexOf(u8, head[0..got], "\r\n\r\n") != null) break;
+        var one: [1]u8 = undefined;
+        var iov = [_][]u8{&one};
+        const n = stream.read(io, iov[0..]) catch break;
+        if (n == 0) break;
+        head[got] = one[0];
+        got += 1;
+    }
+    return got;
+}
+
+/// A lost frame must fail a test, not hang the runner until the job timeout.
+fn armTestReadTimeout(stream: *std.Io.net.Stream) void {
+    const tv: std.posix.timeval = .{ .sec = 15, .usec = 0 };
+    std.posix.setsockopt(
+        stream.socket.handle,
+        std.posix.SOL.SOCKET,
+        std.posix.SO.RCVTIMEO,
+        std.mem.asBytes(&tv),
+    ) catch {};
+}
+
 fn wsSend(io: std.Io, stream: *std.Io.net.Stream, opcode: u8, payload: []const u8) !void {
     var frame: [1024]u8 = undefined;
     frame[0] = opcode;
@@ -692,6 +724,7 @@ test "zaif web gateway serves a terminal over a websocket" {
     const address = try std.Io.net.IpAddress.parse("127.0.0.1", port);
     var stream = try address.connect(io, .{ .mode = .stream });
     defer stream.close(io);
+    armTestReadTimeout(&stream);
 
     var request: [1024]u8 = undefined;
     const key = "dGhlIHNhbXBsZSBub25jZQ==";
@@ -706,13 +739,7 @@ test "zaif web gateway serves a terminal over a websocket" {
     try w.interface.flush();
 
     var head: [1024]u8 = undefined;
-    var got: usize = 0;
-    while (std.mem.indexOf(u8, head[0..got], "\r\n\r\n") == null and got < head.len) {
-        var iov = [_][]u8{head[got..]};
-        const n = stream.read(io, iov[0..]) catch break;
-        if (n == 0) break;
-        got += n;
-    }
+    const got = try readUpgradeHead(io, &stream, &head);
     try std.testing.expect(std.mem.startsWith(u8, head[0..got], "HTTP/1.1 101"));
 
     const attach = "{\"attach_client\":{\"cli_assets\":{\"terminal_window_size\":{\"cols\":80,\"rows\":24}},\"is_web_client\":true}}";
@@ -764,6 +791,7 @@ test "zaif web gateway drops input for a read only token" {
     const address = try std.Io.net.IpAddress.parse("127.0.0.1", port);
     var stream = try address.connect(io, .{ .mode = .stream });
     defer stream.close(io);
+    armTestReadTimeout(&stream);
 
     var request: [1024]u8 = undefined;
     const key = "dGhlIHNhbXBsZSBub25jZQ==";
@@ -778,13 +806,7 @@ test "zaif web gateway drops input for a read only token" {
     try w.interface.flush();
 
     var head: [1024]u8 = undefined;
-    var got: usize = 0;
-    while (std.mem.indexOf(u8, head[0..got], "\r\n\r\n") == null and got < head.len) {
-        var iov = [_][]u8{head[got..]};
-        const n = stream.read(io, iov[0..]) catch break;
-        if (n == 0) break;
-        got += n;
-    }
+    const got = try readUpgradeHead(io, &stream, &head);
     try std.testing.expect(std.mem.startsWith(u8, head[0..got], "HTTP/1.1 101"));
 
     // The notice is the first frame, before anything is attached.
