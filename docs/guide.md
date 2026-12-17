@@ -57,6 +57,7 @@ zaif facet init NAME [--session NAME]
 zaif facet use NAME [--session NAME]
 zaif log [--json] [--limit N] [--session NAME]
 zaif --rm NAME
+zaif attach --session NAME
 ```
 
 | Flag | Meaning |
@@ -71,6 +72,7 @@ zaif --rm NAME
 | `--list` | List agent sessions |
 | `--json` | With `--list`, `--stats` or `facet list`, print as JSON |
 | `--rm NAME` | Delete a session directory (refused while a run holds it) |
+| `attach --session NAME` | Attach another terminal to the running REPL (see below) |
 | `--stats` | Spend and token totals across every session in the AI directory |
 
 With `-p` the agent runs to completion and exits. Without it the REPL starts:
@@ -138,6 +140,35 @@ result carries a one-line harness note pointing at the
 exact-replace command (only when one is installed), so a model that is already
 struggling hears about the tool and a run that is going well never does.
 `"escalate": false` turns that off.
+
+## Attach to a running REPL
+
+A REPL owns the session lock, so a second `zaif --session NAME` says the
+session is busy. To look at and type into the running REPL from another
+terminal:
+
+```sh
+zaif --session work            # terminal 1: the REPL (lock held)
+zaif attach --session work     # terminal 2: attached
+```
+
+The attached terminal shows the output the REPL prints (stdout and stderr,
+streaming included) and a line typed there joins the REPL's input queue. A
+line sent while a task is running waits for that task and then runs as the
+next task, in the same transcript. Ctrl+C in the attached terminal asks the
+running task to stop (the same resumable interrupt as in the original
+terminal); Ctrl+D or closing the terminal detaches and the REPL keeps
+running.
+
+The transport is a local Unix-domain socket next to the session files,
+`<session dir>/attach.sock`, created by the REPL with owner-only permissions
+(0600 in the 0700 session directory) and removed on exit. When the session
+path is too long for a socket address it falls back to a short hashed name
+under `<AI dir>/attach/`. Only an interactive REPL serves it; a one-shot `-p`
+run has no socket. Attaching does not take the session lock, so `zaif --session
+work` in a third terminal still says busy. Several attach clients can watch
+and type at once, but recent output is not replayed: you see output from the
+moment you connect. If the socket is missing, the command exits 1 and says so.
 
 ## Persona and memory
 
@@ -567,8 +598,11 @@ from the queue, no API key), skills (the prompt lists `skills_dir` files and a
 project file replaces the global one; `zaif skills --json/--check`), the zcli
 bridge (the note appears only when `zcli` is on PATH, and a zcli project found
 from a subdirectory gets the project wording), a request to an unreachable
-address failing inside the connect budget, and persona facets (a named facet
-replaces `persona.md` and shares one memory store; `zaif facet list/init/use`).
+address failing inside the connect budget, persona facets (a named facet
+replaces `persona.md` and shares one memory store; `zaif facet list/init/use`),
+and the attach socket (a running REPL, a second client that sees the reply and
+sends a task while the lock is held, owner-only permissions, and the socket
+going away on exit).
 
 For model capability rather than harness behaviour, `tools/ai-smoke/live.py`
 runs four graded tasks against a real provider (it spends tokens; see

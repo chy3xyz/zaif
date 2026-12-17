@@ -43,10 +43,17 @@ pub fn unwatch() void {
     running_group.store(0, .release);
 }
 
-fn handle(_: std.posix.SIG) callconv(.c) void {
+/// Ask for an interrupt from a caller that is not a signal: an attached
+/// terminal sends Ctrl+C over the attach socket. Signal handlers may call
+/// this too; it only stores a flag and kills the running command's group.
+pub fn request() void {
     requested_flag.store(true, .release);
     const pg = running_group.load(.acquire);
     if (pg > 0) std.posix.kill(-pg, .KILL) catch {};
+}
+
+fn handle(_: std.posix.SIG) callconv(.c) void {
+    request();
 }
 
 test "a signal sets the flag the loops read" {

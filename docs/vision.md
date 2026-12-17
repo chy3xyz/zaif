@@ -17,7 +17,9 @@ it can use instead of waiting for the next release.
 The terminal is the product surface, not a transport. One static Zig binary,
 no runtime, works locally, over SSH, inside a multiplexer pane and through its
 own browser terminal (`zaif web`). The REPL is a first-class mode: start it,
-work for an hour, stop it with Ctrl+C, come back to the same session.
+work for an hour, stop it with Ctrl+C, come back to the same session. A
+second terminal can attach to the running REPL with `zaif attach --session
+NAME` over an owner-only local socket and share its output and input.
 
 ### 2. FreeHand-style loop
 
@@ -93,10 +95,11 @@ The agent should be able to grow its own command surface:
    note files, with `zaif memory [--init]`; the life log: one JSON line per
    finished task in `life.log` (`zaif log`); the zcli bridge: with zcli on
    PATH the prompt names the guide, the command tree, the scaffolder and
-   `zig build test`, with project wording in a zcli project; and persona
-   facets: a named `<AI root>/facets/<name>.md` voice picked by `facet`
-   replaces `persona.md` and shares `<AI root>/memory` (`zaif facet
-   list/init/use`).
+   `zig build test`, with project wording in a zcli project; persona facets:
+   a named `<AI root>/facets/<name>.md` voice picked by `facet` replaces
+   `persona.md` and shares `<AI root>/memory` (`zaif facet list/init/use`);
+   and `zaif attach --session NAME` connects a second terminal to the running
+   REPL through an owner-only per-session Unix socket, the lock staying with
+   the REPL.
 5. **1.0** — stable session format, migration tools, packaging (macOS/Linux
-   release artifacts), and a documented capability model. Still open:
-   attach to a running agent from the CLI.
+   release artifacts), and a documented capability model.
