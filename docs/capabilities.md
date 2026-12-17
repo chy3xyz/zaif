@@ -66,6 +66,7 @@ would drop — never a value.
 | Memory index | the `## Memory index` block from `memory/index.md` (clipped at `memory_max_chars`) plus note file names | agent-curated, so it holds anything the agent wrote; treat it like the transcript |
 | Skills | one line per `*.md` file (path and first line) from `skills_dir` and the opt-in `project_skills_dir`; the body is read with bash when the model chooses | global skills are your files; project skills are repository-controlled and off unless you enable them: trust them like `AGENTS.md` |
 | `autocli` / `zcli` notes | a paragraph added when the command is on `PATH`; the zcli note uses project wording inside a zcli project | derived from the installed tool and project files; text |
+| Command registry | one line naming the top commands that succeeded before, from `<AI root>/command-registry.json` (command name and ok/use counts) | derived from the agent's own bash history; names are validated to command-name characters, counts are heuristic |
 | Tool list / profile | names of detected commands and `extra_tools` on `PATH`, and what `tool_profile` chooses to say | config and PATH text |
 | Images | image parts from paths mentioned in the prompt and `-i` attachments | content sent to the model |
 
@@ -185,7 +186,9 @@ Other size knobs: `project_max_chars` (8000) bounds the AGENTS.md text
 `memory_max_chars` (4000) bound those blocks (`src/persona.zig:load`,
 `src/memory.zig:loadIndex`); `image_max_pixels` (2500000) resizes a larger
 image before it is attached (`src/agent.zig:resizeImage`); `report_changes`
-and `life_log` switch the change report and the life log.
+and `life_log` switch the change report and the life log; `command_registry`
+switches the registry recording and its prompt note (200 commands max, top 8
+in the prompt).
 
 ### Limits are guardrails, not boundaries
 
@@ -199,8 +202,8 @@ determined one. Use the OS account, a container or a VM for isolation.
 ### What is not a security boundary
 
 - **Prompt text** — the system prompt, persona, `instruction`, memory, skills,
-  transcript, the `autocli`/`zcli` notes: they steer the model, they do not
-  restrict it.
+  transcript, the `autocli`/`zcli` notes, the command registry note: they steer
+  the model, they do not restrict it.
 - **Project files** — `AGENTS.md`, `project_file`, project skills: repository
   content, untrusted until read, and still only text.
 - **Tool descriptions** — the fixed tool schema, the `extra_tools` list and the
@@ -278,6 +281,7 @@ of an agent run are not applied. An invalid session name exits 2.
 | --- | --- |
 | the single tool, environment, limits, prompt assembly | `src/agent.zig`, `src/bash_tool.zig` |
 | fixed prompt, project instructions, skills, notes | `src/prompt.zig`, `src/prompt.md` |
+| the command registry and its prompt note | `src/registry.zig` |
 | persona, facet, memory, transcript | `src/persona.zig`, `src/facet.zig`, `src/memory.zig`, `src/session.zig` |
 | the web gateway | `src/web/gateway.zig`, `auth.zig`, `listener.zig`, `store.zig`, `cli.zig` |
 | the attach socket | `src/attach.zig` |

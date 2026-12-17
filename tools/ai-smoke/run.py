@@ -35,6 +35,7 @@ testing kept regressing:
   facet      a named persona facet replaces persona.md and shares one memory store
   facet-switch  --facet overrides one run only; REPL /facet switches, persists and rebuilds the prompt
   log        the life log: one JSON line per finished task and `zaif log`
+  commands   the command registry remembers successful bash commands and names them in the prompt
   migrate    an old-style session gains format version 1, a backup and a matching sha; --dry-run/--check write nothing
   attach     a second terminal attaches to a running REPL over its local socket
   capabilities  the effective capability summary: sandbox none, workdir, limits, env filter, web, attach
@@ -2054,6 +2055,111 @@ def case_log(root):
     return None
 
 
+def case_commands(root):
+    """The command registry remembers successful bash commands and names the top ones in the prompt."""
+    print("commands")
+    env = Env(root, "cmd")
+    # A fresh AI root: every other smoke case shares the root's registry.
+    env.ai = os.path.join(root, "ai-commands")
+    env.dir = os.path.join(env.ai, "cmd")
+    os.makedirs(env.dir, exist_ok=True)
+    work = os.path.join(root, "work-cmd")
+    bindir = os.path.join(root, "bin-commands")
+    os.makedirs(work, exist_ok=True)
+    os.makedirs(bindir, exist_ok=True)
+    tool = os.path.join(bindir, "zaif-smoke-registry-tool")
+    with open(tool, "w") as f:
+        f.write("#!/bin/sh\nif [ \"$1\" = fail ]; then echo boom; exit 3; fi\necho registry-tool-ran\n")
+    os.chmod(tool, 0o755)
+    env.path_prepend = bindir
+
+    _, port, log = start_server(root, "commands", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "ls . && zaif-smoke-registry-tool first", "description": "run the probe"}}]},
+        {"kind": "text", "text": "first run done"},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "zaif-smoke-registry-tool fail", "description": "run the probe and fail"}}]},
+        {"kind": "text", "text": "second run done"},
+        {"kind": "text", "text": "third run done"},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "zaif-smoke-registry-tool again", "description": "run the probe again"}}]},
+        {"kind": "text", "text": "disabled run done"},
+    ])
+    env.shared_config(port)
+
+    proc = env.run("Use the registry tool.", work)
+    check("the first run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    reg = os.path.join(env.ai, "command-registry.json")
+    check("the run wrote the command registry", os.path.exists(reg))
+    if not os.path.exists(reg):
+        return None
+    check("the registry file is owner-only", os.stat(reg).st_mode & 0o777 == 0o600,
+          oct(os.stat(reg).st_mode & 0o777))
+    with open(reg) as f:
+        doc = json.load(f)
+    by_name = {c.get("name"): c for c in doc.get("commands", [])}
+    entry = by_name.get("zaif-smoke-registry-tool", {})
+    check("a successful command is recorded once",
+          entry.get("uses") == 1 and entry.get("ok") == 1, str(doc)[:300])
+    check("ls is not recorded", "ls" not in by_name, str(list(by_name))[:200])
+    check("the file says version 1", doc.get("version") == 1, doc.get("version"))
+    check("the first prompt has no paid-off note yet",
+          "Commands that have paid off before" not in system_text(requests_of(log)[0]["body"]))
+
+    proc = env.run("Use the registry tool again, badly.", work)
+    check("the second run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    reqs = requests_of(log)
+    second = reqs[2:4]
+    check("the second run made two requests", len(second) == 2, str(len(reqs)))
+    if len(second) == 2:
+        sys_second = system_text(second[1]["body"])
+        check("the prompt names the command that paid off",
+              "Commands that have paid off before:" in sys_second
+              and "zaif-smoke-registry-tool (1 ok / 1)" in sys_second, sys_second[-400:])
+        check("the note is the same in every request of the run",
+              system_text(second[0]["body"]) == sys_second)
+    with open(reg) as f:
+        doc = json.load(f)
+    entry = {c.get("name"): c for c in doc.get("commands", [])}.get("zaif-smoke-registry-tool", {})
+    check("a failed call counts a use but not a success",
+          entry.get("uses") == 2 and entry.get("ok") == 1, str(entry))
+
+    proc = env.run("Just answer this one.", work)
+    check("the third run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    sys_third = system_text(requests_of(log)[-1]["body"])
+    check("the note now shows the failure in the totals",
+          "zaif-smoke-registry-tool (1 ok / 2)" in sys_third, sys_third[-300:])
+
+    out = env.cli("commands", "--json")
+    try:
+        cli_doc = json.loads(out.stdout)
+    except ValueError:
+        cli_doc = {}
+    rows = {c.get("name"): c for c in cli_doc.get("commands", [])}
+    row = rows.get("zaif-smoke-registry-tool", {})
+    check("zaif commands --json reads the registry",
+          out.returncode == 0 and row.get("uses") == 2 and row.get("ok") == 1,
+          (out.returncode, out.stdout[:200], out.stderr[-200:]))
+    text = env.cli("commands").stdout
+    check("zaif commands prints the command and its counts",
+          "zaif-smoke-registry-tool" in text and "1 ok / 2" in text, text[:300])
+
+    # command_registry: false turns both the recording and the note off.
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY",
+               command_registry=False)
+    proc = env.run("Do not record this one.", work)
+    check("the disabled run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    sys_off = system_text(requests_of(log)[-1]["body"])
+    check("command_registry false removes the note", "Commands that have paid off before" not in sys_off)
+    with open(reg) as f:
+        doc = json.load(f)
+    entry = {c.get("name"): c for c in doc.get("commands", [])}.get("zaif-smoke-registry-tool", {})
+    check("command_registry false records nothing",
+          entry.get("uses") == 2 and entry.get("ok") == 1, str(entry))
+    return None
+
+
 def case_migrate(root):
     """An old-style session is upgraded to format 1; --dry-run and --check write nothing."""
     print("migrate")
@@ -2470,6 +2576,7 @@ CASES = {
     "facet": case_facet,
     "facet-switch": case_facet_switch,
     "log": case_log,
+    "commands": case_commands,
     "migrate": case_migrate,
     "attach": case_attach,
     "capabilities": case_capabilities,

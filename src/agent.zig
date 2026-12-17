@@ -41,6 +41,7 @@ const context = @import("context.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
 const lifelog = @import("lifelog.zig");
+const registry = @import("registry.zig");
 const facet = @import("facet.zig");
 const attach = @import("attach.zig");
 
@@ -1191,6 +1192,13 @@ fn runTask(ctx: *Ctx) !TaskResult {
                         result_text = try std.fmt.allocPrint(a, "{s}\n[harness] the command was interrupted with Ctrl+C", .{result_text});
                         failed = true;
                     }
+                    // The command registry counts which commands succeed across
+                    // runs; a failure is said on stderr and the task goes on.
+                    if (cfg.command_registry) {
+                        registry.recordCommand(alloc, io, paths.base, cmd, registry.succeeded(rr.exit_code) and !interrupt.requested()) catch |err| {
+                            stderrPrint("zaif: cannot update the command registry: {s}\n", .{@errorName(err)});
+                        };
+                    }
                     ran_cmd = cmd;
                     alloc.free(rr.text);
                     alloc.free(rr.outfile);
@@ -1932,6 +1940,18 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         if (tools_note.len > 0) alloc.free(tools_note);
         tools_note = with_skills;
     }
+    // The command registry: commands that succeeded here before, shared by
+    // every session under the AI directory root. Read once per run, so the
+    // short note stays in the cached prompt prefix.
+    if (cfg.command_registry) {
+        const registry_note = try registry.promptNote(alloc, io, paths.base);
+        defer alloc.free(registry_note);
+        if (registry_note.len > 0) {
+            const with_registry = try std.fmt.allocPrint(alloc, "{s}{s}", .{ tools_note, registry_note });
+            if (tools_note.len > 0) alloc.free(tools_note);
+            tools_note = with_registry;
+        }
+    }
     const escalation = if (profile == .off or !cfg.escalate) "" else try buildEscalationNote(alloc, io, cfg.extra_tools);
 
     // The project's own rules ride along with the fixed prompt, looked up from
@@ -2338,6 +2358,7 @@ test {
     _ = @import("memory.zig");
     _ = @import("facet.zig");
     _ = @import("lifelog.zig");
+    _ = @import("registry.zig");
     _ = @import("zcli.zig");
     _ = @import("attach.zig");
     _ = @import("capabilities.zig");

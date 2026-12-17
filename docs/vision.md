@@ -63,8 +63,12 @@ The agent should be able to grow its own command surface:
   `zcli guide`, the existing `zcli tree --show-options`, the structural
   `zcli add`/`mv`/`rm` commands and `zig build test`, with project wording
   inside a zcli project,
-- next: a registry that remembers which commands paid off,
-- later: safe capability boundaries so self-extension does not become
+- now: a command registry that remembers which commands paid off: after each
+  bash tool call the command words that succeeded are counted in
+  `<AI root>/command-registry.json`, the next prompt names the top few
+  (`Commands that have paid off before: ...`) and `zaif commands [--json]`
+  shows the whole registry,
+- next: safe capability boundaries so self-extension does not become
   self-modification of the agent's own trust model.
 
 ## What zaif is not
@@ -117,4 +121,7 @@ The agent should be able to grow its own command surface:
    and shared memory store). Packaging is shipped:
    tagged releases build ReleaseSafe archives for macOS (arm64, x86_64) and
    Linux (x86_64, aarch64), with SHA-256 checksums, and `make dist` /
-   `tools/release.sh` makes the same archive locally.
+   `tools/release.sh` makes the same archive locally. The command registry is
+   shipped: `<AI root>/command-registry.json` counts which commands succeeded
+   across runs, `zaif commands [--json]` reads it, and the prompt names the
+   ones that paid off.

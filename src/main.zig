@@ -10,6 +10,7 @@ const skills = @import("skills.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
 const lifelog = @import("lifelog.zig");
+const registry = @import("registry.zig");
 const facet = @import("facet.zig");
 const attach = @import("attach.zig");
 const capabilities = @import("capabilities.zig");
@@ -38,6 +39,7 @@ const Args = struct {
     /// --facet NAME: a facet for this run only, not saved to the config.
     facet_override: ?[]const u8 = null,
     log: bool = false,
+    commands: bool = false,
     attach: bool = false,
     capabilities: bool = false,
     migrate: bool = false,
@@ -146,6 +148,8 @@ pub fn parseArgs(
             args.facet_name = arg;
         } else if (std.mem.eql(u8, arg, "log")) {
             args.log = true;
+        } else if (std.mem.eql(u8, arg, "commands")) {
+            args.commands = true;
         } else if (std.mem.eql(u8, arg, "attach")) {
             args.attach = true;
         } else if (std.mem.eql(u8, arg, "capabilities")) {
@@ -336,6 +340,14 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         std.process.exit(code);
     }
 
+    if (args.commands) {
+        const code = registry.run(alloc, io, .{ .json = args.json }) catch |err| {
+            std.debug.print("zaif commands: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
     if (args.memory) {
         const code = memory.run(alloc, io, .{
             .session = args.session,
@@ -464,6 +476,7 @@ fn printHelp() void {
         \\                               set the facet of that session (shared memory)
         \\  zaif log [--json] [--limit N] [--session NAME]
         \\                               the life log: one line per finished task
+        \\  zaif commands [--json]      commands that have paid off before
         \\  zaif --rm NAME               delete a session
         \\  zaif attach --session NAME   attach another terminal to a running REPL
         \\  zaif migrate [--session NAME] [--dry-run] [--check]
@@ -791,6 +804,21 @@ test "zaif main parses capabilities with a session and json" {
 test "zaif main has a build version" {
     try std.testing.expect(version.len > 0);
     try std.testing.expect(std.mem.indexOfAny(u8, version, " \t\r\n") == null);
+}
+
+test "zaif main parses the command registry command" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+    var args = try parseArgs(alloc, &.{ "commands", "--json" }, &failure);
+    defer args.images.deinit(alloc);
+    try std.testing.expect(args.commands);
+    try std.testing.expect(args.json);
+    try std.testing.expect(args.prompt == null);
+
+    var plain = try parseArgs(alloc, &.{"commands"}, &failure);
+    defer plain.images.deinit(alloc);
+    try std.testing.expect(plain.commands);
+    try std.testing.expect(!plain.json);
 }
 
 test "zaif main parses migrate flags" {

@@ -25,8 +25,9 @@ use it.
 - **Self-extending CLI.** `extra_tools` advertises commands already on
   `PATH`; autocli adapters and zcli projects reach the prompt when their
   tools are installed; the `zedit` prototype shows a small command the agent
-  can keep using; the roadmap is an agent that grows its own command surface
-  instead of waiting for a release.
+  can keep using; a command registry remembers which commands paid off and
+  names them in the next prompt; the roadmap is an agent that grows its own
+  command surface instead of waiting for a release.
 
 ## Status
 
@@ -39,7 +40,7 @@ products.
 | Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal | host integration beyond zeg (panes, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
 | Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md` and `instruction` | export and import |
-| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge | agent-authored commands, a tool registry |
+| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry | agent-authored commands, safer capability boundaries |
 
 ## Install
 
@@ -122,6 +123,7 @@ zaif --stats                             # spend across sessions
 | `zaif facet init NAME [--session NAME]` | Write a starter facet file |
 | `zaif facet use NAME [--session NAME]` | Make that session use the facet (one shared memory store) |
 | `zaif log [--json] [--limit N] [--session NAME]` | The life log: one line per finished task |
+| `zaif commands [--json]` | The command registry: commands that paid off before, with ok/use counts |
 | `zaif attach --session NAME` | Attach another terminal to a running REPL (same output and input) |
 | `zaif capabilities [--session NAME] [--json]` | The effective capability summary of a session: workdir, limits, env filter, web channel, attach socket (sandbox: none) |
 | `zaif migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (version 1), with backups |
@@ -253,7 +255,25 @@ Current mechanics:
   its guide. `zcli init NAME --defaults`, `zcli dev` and `zcli release`
   cover scaffolding, rebuilds and shipping. zcli is a separate MIT project;
   zaif does not bundle it.
-- Planned: a registry that remembers which commands paid off.
+- **A command registry.** After each bash tool call zaif counts the command
+  words that succeeded in `<AI root>/command-registry.json`, shared by every
+  session: `uses` counts the calls that mentioned a command and `ok` how many
+  of them exited 0. Shell builtins and navigation commands (`ls`, `cat`, `cd`,
+  `echo`, ...) are left out; paths, `VAR=value` assignments and wrappers such
+  as `sudo` are peeled off to the command itself, and an `autocli <site>
+  <command>` call is counted by that pair. A command used in several parts of
+  one call is counted once. The next run's prompt names the top eight in one
+  short line (built once per run, so it stays in the cached prefix):
+
+  ```
+  Commands that have paid off before: zig (12 ok / 14), autocli hn top (5 ok / 5). Prefer one of these when it fits the task.
+  ```
+
+  `zaif commands [--json]` prints the whole registry (best first);
+  `"command_registry": false` turns both the recording and the note off. The
+  attribution is a heuristic: the parts of a compound command all get the exit
+  code of the whole bash call, and a record is a hint, not proof that the
+  command still exists.
 
 ## Configuration
 
@@ -277,6 +297,7 @@ A session's `config.json` (all keys optional):
   "memory_dir": null,
   "memory_max_chars": 4000,
   "life_log": true,
+  "command_registry": true,
   "repeat_guard": 5,
   "compact_over_tokens": 0,
   "compact_at_window_fraction": 0,
@@ -328,6 +349,7 @@ session:
 <root>/<session>/log/result.md   per-run result and changed-file summary
 <root>/config.json               shared config inherited by new sessions
 <root>/life.log                  the life log: one JSON line per finished task
+<root>/command-registry.json     commands that paid off, shared by every session
 `@
 
 `transcript.json` and `state/meta.json` are versioned: both carry

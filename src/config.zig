@@ -109,6 +109,10 @@ pub const Config = struct {
     repeat_guard: u32 = 5,
     /// Say in result.md which files the task changed in the working directory.
     report_changes: bool = true,
+    /// Remember which bash commands succeeded across runs in
+    /// <AI root>/command-registry.json and name the ones that paid off in the
+    /// system prompt. `zaif commands` reads the file.
+    command_registry: bool = true,
 };
 
 pub fn getStr(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
