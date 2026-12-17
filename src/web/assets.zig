@@ -62,3 +62,21 @@ test "zaif web assets find rejects traversal and unknown paths" {
     try std.testing.expect(find("index.html.bak") == null);
     try std.testing.expect(find("") == null);
 }
+
+test "the browser terminal page has a phone key bar" {
+    const page = find("index.html") orelse return error.TestUnexpectedResult;
+    // A phone keyboard has no Esc, Tab, Ctrl or arrows: the page offers them
+    // as buttons, shown only on coarse pointers and narrow screens, and sends
+    // them through the same Ge path as typed keys (sticky modifiers, read-only).
+    try std.testing.expect(std.mem.indexOf(u8, page.bytes, "id=\"keybar\"") != null);
+    for ([_][]const u8{ "esc", "tab", "ctrl", "left", "up", "down", "right" }) |key| {
+        const needle = try std.fmt.allocPrint(std.testing.allocator, "data-key=\"{s}\"", .{key});
+        defer std.testing.allocator.free(needle);
+        try std.testing.expect(std.mem.indexOf(u8, page.bytes, needle) != null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, page.bytes, "@media (pointer: coarse)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, page.bytes, "u(\"keybar\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, page.bytes, "Ge(seqs[name])") != null);
+    // The page told the user to run `zeg web ...`; the gateway is zaif's.
+    try std.testing.expect(std.mem.indexOf(u8, page.bytes, "zeg web") == null);
+}

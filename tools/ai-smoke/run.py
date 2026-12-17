@@ -24,6 +24,7 @@ testing kept regressing:
   session-perms  session files are owner-only; a lock that cannot be opened is not ignored
   big-output  a megabyte-sized command output is trimmed without reading it whole
   web        the browser gateway: page, assets, token gating, a terminal over a WebSocket
+  host       tmux select-pane and zeg rename-pane get the pane id and the meter title
   repl-new   a session that has never run opens the REPL instead of refusing
   autocli    the prompt teaches autocli only when it is installed
   zcli       the prompt notes zcli only when installed, with wording for a zcli project
@@ -1260,6 +1261,8 @@ def case_web(root):
 
         status, body = web_client.http_get(port, "/")
         check("the page is served", status == 200 and "<html" in body.lower(), status)
+        check("the page carries the phone key bar",
+              'id="keybar"' in body and 'data-key="ctrl"' in body, body[-200:])
         status, body = web_client.http_get(port, "/assets/xterm.mjs")
         check("the xterm asset is served", status == 200 and len(body) > 1000, status)
         status, body = web_client.http_get(port, "/sessions")
@@ -1341,6 +1344,87 @@ def case_web(root):
 
     status_out = cli("--status").stdout
     check("--status says the gateway is gone", "(not reachable)" in status_out, status_out)
+    return None
+
+
+def case_host(root):
+    """A tmux pane gets its title via select-pane; ZAIF_PANE_ID still wins.
+
+    A fake tmux on PATH records the argv the real binary spawns, so no
+    multiplexer is needed. The title call is best effort: the run must still
+    succeed if the host is missing.
+    """
+    print("host")
+    env = Env(root, "host")
+    work = os.path.join(root, "work-host")
+    os.makedirs(work, exist_ok=True)
+    bindir = os.path.join(root, "bin-host")
+    os.makedirs(bindir, exist_ok=True)
+
+    def recorder(name, log_path):
+        path = os.path.join(bindir, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> '%s'\n" % log_path)
+        os.chmod(path, 0o755)
+        return path
+
+    tmux_log = os.path.join(root, "tmux-argv.txt")
+    recorder("tmux", tmux_log)
+    _, port, _ = start_server(root, "host", [{"kind": "text", "text": "host title ok"}])
+    env.shared_config(port)
+
+    e = env.env()
+    e.pop("ZAIF_PANE_ID", None)
+    e.pop("ZAIF_HOST_BIN", None)
+    e["TMUX"] = "/tmp/tmux-host/default,1,0"
+    e["TMUX_PANE"] = "%3"
+    e["PATH"] = bindir + os.pathsep + e.get("PATH", "")
+    proc = subprocess.run([ZAIF, "-p", "Say hello.", "--session", env.session,
+                           "--workdir", work], env=e, cwd=work,
+                          capture_output=True, text=True, timeout=90)
+    check("the run succeeds inside a tmux pane", proc.returncode == 0,
+          proc.stderr[-300:])
+    lines = []
+    if os.path.exists(tmux_log):
+        with open(tmux_log) as f:
+            lines = f.read().splitlines()
+    titles = [lines[i + 4] for i in range(0, len(lines) - 4, 5)
+              if lines[i:i + 4] == ["select-pane", "-t", "%3", "-T"]]
+    check("tmux select-pane gets the pane id and a title", len(titles) > 0, lines[:20])
+    check("the title carries the meter summary", any(t.startswith("AI ") for t in titles),
+          titles[:5])
+    check("the finishing title is marked done", any("AI done " in t for t in titles),
+          titles[:5])
+
+    # A zeg pane still uses its own protocol, and ZAIF_PANE_ID wins over tmux.
+    zeg_log = os.path.join(root, "zeg-argv.txt")
+    zeg = recorder("fake-zeg", zeg_log)
+    env2 = Env(root, "host-zeg")
+    env2.shared_config(port)
+    e2 = env2.env()
+    e2["ZAIF_PANE_ID"] = "7"
+    e2["ZAIF_HOST_BIN"] = zeg
+    e2["TMUX"] = "/tmp/tmux-host/default,1,0"
+    e2["TMUX_PANE"] = "%3"
+    proc = subprocess.run([ZAIF, "-p", "Say hello again.", "--session", env2.session,
+                           "--workdir", work], env=e2, cwd=work,
+                          capture_output=True, text=True, timeout=90)
+    check("the run succeeds inside a zeg pane", proc.returncode == 0,
+          proc.stderr[-300:])
+    zargs = []
+    if os.path.exists(zeg_log):
+        with open(zeg_log) as f:
+            zargs = f.read().splitlines()
+    check("zeg action rename-pane receives the pane id and the title",
+          any(zargs[i] == "action" and zargs[i + 1] == "rename-pane" and
+              zargs[i + 3] == "--pane-id" and zargs[i + 4] == "7"
+              for i in range(0, len(zargs) - 4, 5)), zargs[:20])
+    after_tmux = []
+    if os.path.exists(tmux_log):
+        with open(tmux_log) as f:
+            after_tmux = f.read().splitlines()
+    check("ZAIF_PANE_ID wins over tmux: the tmux command is not called again",
+          len(after_tmux) == len(lines), after_tmux[len(lines):])
     return None
 
 
@@ -2701,6 +2785,7 @@ CASES = {
     "session-perms": case_session_perms,
     "big-output": case_big_output,
     "web": case_web,
+    "host": case_host,
     "repl-new": case_repl_new,
     "autocli": case_autocli,
     "zcli": case_zcli,

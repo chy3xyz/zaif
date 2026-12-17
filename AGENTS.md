@@ -31,6 +31,7 @@ explains how to change it without breaking what is already there.
 | `src/registry.zig` | the command registry: which shell commands succeeded across runs (`<root>/command-registry.json`), the prompt note and `zaif commands` |
 | `src/zcli.zig` | the zcli bridge: zcli on PATH and whether the workdir is a zcli project |
 | `src/attach.zig` | `zaif attach`: the per-session Unix socket a REPL serves, and the client relay into it |
+| `src/host.zig` | the host pane title command: zeg via `ZAIF_PANE_ID`, tmux via `TMUX`/`TMUX_PANE`; builds the argv and spawns it |
 | `src/capabilities.zig` | the effective capability summary and `zaif capabilities` |
 | `src/session.zig` | the session format: path layout, transcript and meta load/save, format version checks |
 | `src/migrate.zig` | `zaif migrate`: upgrades session JSON to the current format, with backups, `--dry-run` and `--check` |

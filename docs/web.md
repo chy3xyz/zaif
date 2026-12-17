@@ -76,6 +76,16 @@ one browser types is seen by all of them, and the window size is the smallest
 of the attached browsers, so nobody loses columns. Read-only is a property of
 the session token, so every browser on a read-only session is read-only.
 
+## On a phone
+
+The page follows the visual viewport, so the terminal ends above the soft
+keyboard and fullscreen keeps clear of the safe-area insets. A phone keyboard
+has no Esc, Tab, Ctrl or arrows: a key bar above the bottom edge provides
+them (shown when the pointer is coarse or the window is narrow; a desktop
+browser does not see it). Ctrl is sticky for the next key, and a key goes
+through the same `key` message as a hardware keyboard, so a read-only token
+still drops it.
+
 ## Security
 
 These notes are part of the wider [capability model](capabilities.md).
