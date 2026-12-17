@@ -30,10 +30,11 @@ agent should be legible, not a swarm of hidden tools.
 ### 3. Digital life and persona memory
 
 A session is an identity. The transcript, `meta.json`, `result.md` and the
-project's `AGENTS.md` accumulate across runs. The `instruction` config key
-is the persona hook today. The direction:
+project's `AGENTS.md` accumulate across runs. The persona file (`persona.md`
+in the session directory) is the person's document of values, tone and
+standing instructions, read into the system prompt; `instruction` is the
+one-line version. The direction:
 
-- an explicit persona file (values, tone, standing instructions),
 - a long-term memory index the agent curates and retrieves from,
 - multiple persona facets (DID-style identities) that share one memory store
   but keep distinct voices, for people who work in more than one mode,
@@ -76,7 +77,11 @@ The agent should be able to grow its own command surface:
    local agent from request and reply files), layered skills (`skills_dir` and
    `project_skills_dir`) with `zaif skills` to list and check them, a bounded
    connect probe, prices for models outside the built-in table, and macOS in
-   CI. Still open: the persona file, the memory index, multiple persona facets,
-   attach to a running agent from the CLI, the zcli bridge and the life log.
+   CI.
+4. **0.3.x (shipped)** — the persona file: `persona.md` in the session
+   directory (or `persona_file` for one shared document) is read into the
+   system prompt as a `## Persona` block, with `zaif persona [--init]` to show
+   it. Still open: the memory index, multiple persona facets, attach to a
+   running agent from the CLI, the zcli bridge and the life log.
 4. **1.0** — stable session format, migration tools, packaging (macOS/Linux
    release artifacts), and a documented capability model.

@@ -7,6 +7,7 @@ const std = @import("std");
 const agent = @import("agent.zig");
 const web = @import("web/cli.zig");
 const skills = @import("skills.zig");
+const persona = @import("persona.zig");
 
 const version = "0.3.0";
 
@@ -23,6 +24,8 @@ const Args = struct {
     stats: bool = false,
     skills: bool = false,
     skills_check: bool = false,
+    persona: bool = false,
+    persona_init: bool = false,
     json: bool = false,
     help: bool = false,
     version: bool = false,
@@ -105,6 +108,10 @@ pub fn parseArgs(
             args.skills = true;
         } else if (std.mem.eql(u8, arg, "--check")) {
             args.skills_check = true;
+        } else if (std.mem.eql(u8, arg, "persona")) {
+            args.persona = true;
+        } else if (std.mem.eql(u8, arg, "--init")) {
+            args.persona_init = true;
         } else if (std.mem.eql(u8, arg, "--json")) {
             args.json = true;
         } else if (std.mem.eql(u8, arg, "web")) {
@@ -232,6 +239,18 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         return;
     }
 
+    if (args.persona) {
+        const code = persona.run(alloc, io, .{
+            .session = args.session,
+            .json = args.json,
+            .init = args.persona_init,
+        }) catch |err| {
+            std.debug.print("zaif persona: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
     if (args.skills) {
         const code = skills.run(alloc, io, .{
             .session = if (args.session.len > 0 and !std.mem.eql(u8, args.session, "default")) args.session else if (args.session_explicit) args.session else null,
@@ -313,6 +332,10 @@ fn printHelp() void {
         \\  zaif --stats [--json]        spend across sessions
         \\  zaif skills [--json] [--check] [--session NAME]
         \\                               list the skills a run would see, flag bad files
+        \\  zaif persona [--session NAME] [--json]
+        \\                               show the persona file a run would read
+        \\  zaif persona --init [--session NAME]
+        \\                               write a starter persona.md for that session
         \\  zaif --rm NAME               delete a session
         \\  zaif web --status            browser gateway and per session access
         \\

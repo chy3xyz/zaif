@@ -29,6 +29,7 @@ testing kept regressing:
   queue      provider queue: no API call, a request file and a reply file answer the turn
   skills     skills_dir and project_skills_dir reach the prompt; zaif skills lists and checks
   probe      a request to an unreachable endpoint fails inside the connect budget
+  persona    the session persona.md reaches the system prompt; persona_file overrides it
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
@@ -1555,6 +1556,72 @@ def case_probe(root):
     check("the failure comes inside the connect budget, not the kernel timeout", elapsed < 75, "%.1fs" % elapsed)
     return None
 
+def case_persona(root):
+    """The persona file: <session>/persona.md reaches the prompt; persona_file overrides it."""
+    print("persona")
+    env = Env(root, "pe")
+    work = os.path.join(root, "work-pe")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "pe", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+
+    # No file: the prompt has no persona block.
+    proc = env.run("Say hello.", work)
+    check("exit 0 without a persona file", proc.returncode == 0, proc.stderr[-300:])
+    sys0 = system_text(requests_of(log)[-1]["body"])
+    check("no persona block when there is no persona file", "## Persona" not in sys0, sys0[-200:])
+
+    # The session's own persona.md is read with no config at all.
+    with open(os.path.join(env.dir, "persona.md"), "w") as f:
+        f.write("# Tone\nYou are a patient teacher who answers in short sentences.\n")
+    proc = env.run("Say hello again.", work)
+    check("exit 0 with a persona file", proc.returncode == 0, proc.stderr[-300:])
+    body1 = requests_of(log)[-1]["body"]
+    sys1 = system_text(body1)
+    check("the session's persona.md reaches the system prompt", "patient teacher" in sys1, sys1[-300:])
+    check("the prompt marks the persona block", "## Persona" in sys1)
+    user_text = json.dumps([m for m in body1.get("messages", []) if m.get("role") == "user"])
+    check("the persona stays out of the user messages", "patient teacher" not in user_text)
+
+    # zaif persona shows the same text and where it comes from.
+    cli = env.cli("persona", "--json", "--session", env.session)
+    try:
+        doc = json.loads(cli.stdout)
+        check("zaif persona --json reports the file and the text",
+              doc.get("has_persona") is True and "patient teacher" in doc.get("text", ""), cli.stdout[:300])
+        check("zaif persona names the session file as the source", doc.get("source") == "session", str(doc.get("source")))
+    except ValueError:
+        check("zaif persona --json is valid json", False, cli.stdout[:200])
+
+    # persona_file overrides the default location; a relative path is from the AI root.
+    with open(os.path.join(env.ai, "house-persona.md"), "w") as f:
+        f.write("# Values\nPrefer the truth over agreement.\n")
+    env.config(persona_file="house-persona.md")
+    proc = env.run("Say hello a third time.", work)
+    check("exit 0 with persona_file", proc.returncode == 0, proc.stderr[-300:])
+    sys2 = system_text(requests_of(log)[-1]["body"])
+    check("persona_file replaces the session's persona.md",
+          "Prefer the truth" in sys2 and "patient teacher" not in sys2, sys2[-300:])
+    doc2 = json.loads(env.cli("persona", "--json", "--session", env.session).stdout)
+    check("zaif persona reports persona_file as the source", doc2.get("source") == "persona_file", str(doc2)[:200])
+
+    # The template --init writes is not a persona until it is edited.
+    init = env.cli("persona", "--init", "--session", "pe2")
+    check("zaif persona --init writes a starter file",
+          init.returncode == 0 and os.path.exists(os.path.join(env.ai, "pe2", "persona.md")), init.stderr[-200:])
+    doc3 = json.loads(env.cli("persona", "--json", "--session", "pe2").stdout)
+    check("an unedited template is not a persona", doc3.get("has_persona") is False, str(doc3)[:200])
+
+    # A blank persona file is no persona either (the session file is in use again).
+    env.config(persona_file="")
+    with open(os.path.join(env.dir, "persona.md"), "w") as f:
+        f.write("   \n")
+    proc = env.run("Say hello a fourth time.", work)
+    check("exit 0 with a blank persona file", proc.returncode == 0, proc.stderr[-300:])
+    sys3 = system_text(requests_of(log)[-1]["body"])
+    check("a blank persona file adds no persona block", "## Persona" not in sys3, sys3[-200:])
+    return None
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -1589,6 +1656,7 @@ CASES = {
     "queue": case_queue,
     "skills": case_skills,
     "probe": case_probe,
+    "persona": case_persona,
 }
 
 

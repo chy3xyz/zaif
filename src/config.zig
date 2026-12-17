@@ -57,6 +57,13 @@ pub const Config = struct {
     project_file: []const u8 = "AGENTS.md",
     /// How many chars of that file reach the system prompt (0 = all of it).
     project_max_chars: usize = 8000,
+    /// Persona document: a markdown file of values, tone and standing
+    /// instructions, read into the system prompt as its own block. Null = the
+    /// session's own <session dir>/persona.md when that file exists. A
+    /// relative path is resolved against the AI directory root.
+    persona_file: ?[]const u8 = null,
+    /// How many chars of the persona file reach the system prompt (0 = all).
+    persona_max_chars: usize = 4000,
     /// How many tokens the model's window holds, for the headroom estimate
     /// (0 = guess from the model name, unknown models stay quiet).
     context_window: usize = 0,

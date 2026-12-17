@@ -38,6 +38,7 @@ const prompt_text = @import("prompt.zig");
 const session = @import("session.zig");
 const interrupt = @import("interrupt.zig");
 const context = @import("context.zig");
+const persona = @import("persona.zig");
 
 pub const Config = config.Config;
 const getStr = config.getStr;
@@ -1674,8 +1675,27 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         null
     else
         try loadProjectInstructions(alloc, io, cfg.workdir.?, cfg.project_file, cfg.project_max_chars);
+    // The persona file: the person's document (values, tone, standing
+    // instructions) for this session. <session dir>/persona.md unless
+    // persona_file points elsewhere; read once per run.
+    const persona_path = try persona.pathFor(alloc, paths.base, paths.dir, cfg);
+    defer alloc.free(persona_path);
+    const persona_note: ?persona.Note = persona.load(alloc, io, persona_path, cfg.persona_max_chars) catch |err| blk: {
+        stderrPrint("zaif: cannot read persona file {s}: {s}\n", .{ persona_path, @errorName(err) });
+        break :blk null;
+    };
+    defer if (persona_note) |p| alloc.free(p.text);
+    if (persona_note) |p| stderrPrint("[harness] persona: {s} ({d} chars{s})\n", .{
+        p.path,
+        p.chars,
+        if (p.truncated) ", truncated" else "",
+    });
     const system_prompt = blk: {
-        const base = try renderPrompt(alloc, paths.transcript, cfg.workdir.?, tools_note);
+        var base = try renderPrompt(alloc, paths.transcript, cfg.workdir.?, tools_note);
+        if (persona_note) |p| {
+            const block = try persona.renderBlock(alloc, p);
+            base = try std.fmt.allocPrint(alloc, "{s}{s}", .{ base, block });
+        }
         const note = project orelse break :blk base;
         stderrPrint("[harness] project instructions: {s} ({d} chars{s})\n", .{
             note.path,
@@ -2002,4 +2022,5 @@ test {
     _ = @import("sse.zig");
     _ = @import("session.zig");
     _ = @import("skills.zig");
+    _ = @import("persona.zig");
 }

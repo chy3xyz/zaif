@@ -31,6 +31,7 @@ Two layers, both run against the real `zaif` binary:
 | queue | provider `queue`: no API key, a request file and a reply file answer the turn, a queued tool call runs in the workdir, zero tokens |
 | skills | `skills_dir` files reach the prompt, a project file replaces the global one, `zaif skills --json/--check` |
 | probe | a request to a blackholed address fails inside the connect budget instead of parking |
+| persona | `persona.md` and `persona_file` reach the system prompt; `zaif persona [--json] [--init]` |
 
 Requirements: `python3`, and a built binary at `zig-out/bin/zaif`
 (`make ai-smoke` builds it). Scratch state goes to a temp directory and is

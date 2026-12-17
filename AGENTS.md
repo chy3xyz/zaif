@@ -24,6 +24,7 @@ explains how to change it without breaking what is already there.
 | `src/probe.zig` | bounded connect: non-blocking connect under one deadline, the request goes out on the address that answered; keeps SNI on the real host name |
 | `src/queue.zig` | the zero-token `queue` provider: request and reply files in `api_base`, no API call |
 | `src/skills.zig` | `zaif skills`: the merged skills view and the file checks |
+| `src/persona.zig` | the persona file: path resolution, loading and clipping, and `zaif persona` |
 | `src/prompt.zig` | system prompt assembly, tool advertising, the skills paragraphs (`skills_dir`, `project_skills_dir`) |
 | `src/main.zig` | the CLI: argument parsing and the `zaif web` entry point |
 | `src/web/` | the browser gateway: HTTP, WebSocket, tokens, the page and xterm.js, the shared PTY |

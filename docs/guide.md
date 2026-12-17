@@ -47,6 +47,9 @@ zaif -p "TASK" [--session NAME] [--model M] [--workdir DIR] [--max-cost USD]
                 [--no-project]
 zaif --list [--json]
 zaif --stats [--json]
+zaif skills [--json] [--check] [--session NAME]
+zaif persona [--json] [--session NAME]
+zaif persona --init [--session NAME]
 zaif --rm NAME
 ```
 
@@ -132,21 +135,31 @@ struggling hears about the tool and a run that is going well never does.
 
 ## Persona and memory
 
-- `instruction` in `config.json` is appended to the system prompt. This is
-  the persona hook today: tone, standing rules, what the agent should remember
-  to do.
+- `persona.md` in the session directory is the persona document: who you want
+  the agent to be, in your own words — values, tone, standing instructions.
+  It is read once per run and becomes a `## Persona` block of the system
+  prompt (the rules above still win where the two disagree).
+  `zaif persona --init --session NAME` writes a starter file; `zaif persona
+  [--session NAME] [--json]` prints the file a run would read and its source.
+  A blank file and an unedited starter template add nothing to the prompt.
+- `persona_file` in `config.json` points at one persona for several sessions
+  (absolute, or relative to the AI directory root); without it the session's
+  own `persona.md` is used. `persona_max_chars` (default 4000) clips a long
+  file with a note that says where the rest is.
+- `instruction` in `config.json` is a one-line prompt override and still
+  works; `persona.md` is the document for values and tone.
 - `AGENTS.md` is looked up from the workdir upwards (`project_file`); it is
   project-scoped memory and rules. `--no-project` skips it for one run.
 - Sessions are identities. `zaif --session work` and `zaif --session home`
-  keep separate transcripts, budgets, result files and persona instructions.
+  keep separate transcripts, budgets, result files and persona files.
 - `transcript.json` is working memory (the model may compact or edit it),
   `last-good.json` is the last copy that parsed, `meta.json` tracks turns
   and spend, and `result.md` records what a run did and which files it
   changed.
 
-Planned: an explicit persona file, a long-term memory index the agent curates,
-and multiple persona facets (DID-style identities) sharing one memory store.
-Memory stays plain files under the session directory, readable and portable.
+Planned: a long-term memory index the agent curates, and multiple persona
+facets (DID-style identities) sharing one memory store. Memory stays plain
+files under the session directory, readable and portable.
 
 ## Self-extending CLI
 
@@ -206,6 +219,8 @@ directory (see above), field by field.
 | `context_window` | `0` | Tokens the model holds, for the headroom estimate (0 = guess from the model name) |
 | `report_changes` | `true` | List the files a task changed in result.md |
 | `project_max_chars` | `8000` | How much of that file goes into the prompt (0 = all of it) |
+| `persona_file` | session `persona.md` | Persona document to use instead; relative paths resolve from the AI directory root |
+| `persona_max_chars` | `4000` | How much of the persona file goes into the prompt (0 = all of it) |
 
 Secret-looking variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
 `*_PASSWD`, `*_CREDENTIALS`) are stripped from the bash tool's environment, so

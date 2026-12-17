@@ -36,7 +36,7 @@ products.
 | --- | --- | --- |
 | Terminal | one static binary, REPL + one-shot, SSH-friendly | host integration beyond zeg (panes, attach, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
-| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session instruction | explicit persona file, long-term memory index, several facets (DID-style identities) sharing one store |
+| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md` and `instruction` | long-term memory index, several facets (DID-style identities) sharing one store |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype | agent-authored commands, zcli integration, tool registry |
 
 ## Install
@@ -75,6 +75,8 @@ zaif --stats                             # spend across sessions
 | `zaif --list [--json]` | List sessions |
 | `zaif --stats [--json]` | Spend and token totals |
 | `zaif skills [--json] [--check] [--session NAME]` | The skills a run would see, and files that need a look |
+| `zaif persona [--json] [--session NAME]` | Show the persona file a run would read |
+| `zaif persona --init [--session NAME]` | Write a starter `persona.md` for that session |
 | `zaif --rm NAME` | Delete a session |
 | `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
 | `zaif web --status` | Gateway address, per-session channel, attached browsers |
@@ -116,14 +118,22 @@ Current mechanics:
   compacting and recall; `last-good.json` keeps a known-good copy.
 - `meta.json` tracks turns, tokens and spend; `result.md` records the outcome
   of a run and the files it changed.
-- `instruction` in `config.json` is appended to the system prompt; that is
-  the persona hook today. `AGENTS.md` (project file) is loaded from the
-  workdir upwards and can carry project-level identity and rules.
+- `persona.md` in the session directory is the persona document: who you want
+  the agent to be, in your own words — values, tone, standing instructions. It
+  is read once per run and becomes a `## Persona` block in the system prompt.
+  `zaif persona --init --session NAME` writes a starter file; `zaif persona
+  [--session NAME] [--json]` shows the file a run would read. Set `persona_file`
+  (a path, relative to the AI directory root) to share one persona across
+  sessions; `persona_max_chars` (default 4000) clips a long file with a note.
+  A blank file and an unedited starter template add nothing to the prompt.
+- `instruction` in `config.json` is a one-line prompt override and still works.
+- `AGENTS.md` (project file) is loaded from the workdir upwards and can carry
+  project-level identity and rules.
 - Session names are identities: `zaif --session work` and
   `zaif --session home` keep separate transcripts, budgets and personas.
 
-Roadmap: an explicit persona file, a long-term memory index the agent curates,
-and multiple persona facets (DID-style identities) sharing one memory store.
+Roadmap: a long-term memory index the agent curates, and multiple persona
+facets (DID-style identities) sharing one memory store.
 
 ## Self-extending CLI
 
@@ -161,6 +171,8 @@ A session's `config.json` (all keys optional):
   "max_turns": 1000,
   "max_cost_usd": 0,
   "project_file": "AGENTS.md",
+  "persona_file": null,
+  "persona_max_chars": 4000,
   "repeat_guard": 5,
   "compact_over_tokens": 0,
   "compact_at_window_fraction": 0,
@@ -201,7 +213,8 @@ Sessions live under `ZAIF_AI_DIR` or `<cache>/zaif/ai` (cache root
 session:
 
 `@
-<root>/<session>/config.json     the session config (and persona instruction)
+<root>/<session>/config.json     the session config
+<root>/<session>/persona.md      the persona file (optional, yours to edit)
 <root>/<session>/transcript.json the model's transcript (editable by the model)
 <root>/<session>/meta.json       turn/spend counters
 <root>/<session>/state/          compaction state, locks, trimmed copies
@@ -217,7 +230,7 @@ zeg-agent session directory to keep working with those sessions.
 ## Safety
 
 zaif runs commands as your user with no sandbox and no confirmation prompt.
-`AGENTS.md` and the persona instruction reach the system prompt; the
+`AGENTS.md`, the persona file and `instruction` reach the system prompt; the
 transcript stores command output, including anything secret a command printed.
 Read [docs/guide.md](docs/guide.md) before pointing it at code you do not
 trust, and use a container or a separate account for untrusted work.
