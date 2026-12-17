@@ -13,7 +13,7 @@ const lifelog = @import("lifelog.zig");
 const facet = @import("facet.zig");
 const attach = @import("attach.zig");
 
-const version = "0.4.0";
+const version = std.mem.trim(u8, @embedFile("VERSION"), " \r\n");
 
 const Args = struct {
     prompt: ?[]const u8 = null,
@@ -697,4 +697,9 @@ test "zaif main parses facet list, init and use" {
     try std.testing.expectEqualStrings("use", use.facet_action.?);
     try std.testing.expectEqualStrings("engineer", use.facet_name.?);
     try std.testing.expectEqualStrings("dev", use.session);
+}
+
+test "zaif main has a build version" {
+    try std.testing.expect(version.len > 0);
+    try std.testing.expect(std.mem.indexOfAny(u8, version, " \t\r\n") == null);
 }

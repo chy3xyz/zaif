@@ -1,6 +1,6 @@
 ZIG ?= zig
 
-.PHONY: build test smoke live fmt ci install clean
+.PHONY: build test smoke live fmt ci install dist clean
 
 build:
 	$(ZIG) build
@@ -21,6 +21,11 @@ ci: fmt test smoke
 
 install:
 	$(ZIG) build --prefix $(HOME)/.local
+
+# Build the ReleaseSafe archive the release workflow attaches. TARGET defaults
+# to this host and VERSION to git describe; pass both for a tagged archive.
+dist:
+	ZIG="$(ZIG)" TARGET="$(TARGET)" VERSION="$(VERSION)" ./tools/release.sh
 
 clean:
 	rm -rf zig-out .zig-cache

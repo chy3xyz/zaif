@@ -37,6 +37,7 @@ Two layers, both run against the real `zaif` binary:
 | facet | a named facet replaces `persona.md` in the prompt and shares `<ai>/memory`; `zaif facet list --json`, `init`, `use` |
 | log | the life log gets one JSON line per finished task; `zaif log [--json] [--limit] [--session]`; `life_log: false` stops it |
 | attach | a running REPL serves an owner-only socket; a second CLI attaches while the lock is held, sees the reply, sends a task; Ctrl+D detaches and the socket goes away on exit |
+| release | `tools/release.sh` packages the named target with the binary and the three docs, passes ReleaseSafe/target/version to zig, and writes a matching `.sha256` |
 
 Requirements: `python3`, and a built binary at `zig-out/bin/zaif`
 (`make ai-smoke` builds it). Scratch state goes to a temp directory and is

@@ -4,6 +4,13 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    // src/VERSION is the default. A release passes -Dversion and the build
+    // supplies a same-named anonymous import in its place (main.zig embeds
+    // the file), so `zig test src/main.zig` needs no build-system module.
+    const version = b.option([]const u8, "version", "Version string shown by --version (default: src/VERSION)") orelse std.mem.trim(u8, @embedFile("src/VERSION"), " \r\n");
+    const version_files = b.addWriteFiles();
+    const version_file = version_files.add("VERSION", version);
+
     const agent_mod = b.createModule(.{
         .root_source_file = b.path("src/agent.zig"),
         .target = target,
@@ -21,6 +28,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     exe_mod.link_libc = true;
+    exe_mod.addAnonymousImport("VERSION", .{ .root_source_file = version_file });
 
     const exe = b.addExecutable(.{
         .name = "zaif",
@@ -59,6 +67,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     cli_mod.link_libc = true;
+    cli_mod.addAnonymousImport("VERSION", .{ .root_source_file = version_file });
     const cli_tests = b.addTest(.{
         .root_module = cli_mod,
     });

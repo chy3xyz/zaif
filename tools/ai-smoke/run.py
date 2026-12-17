@@ -35,10 +35,12 @@ testing kept regressing:
   facet      a named persona facet replaces persona.md and shares one memory store
   log        the life log: one JSON line per finished task and `zaif log`
   attach     a second terminal attaches to a running REPL over its local socket
+  release    tools/release.sh builds a named target's archive, layout and sha256
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -46,6 +48,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -2036,6 +2039,67 @@ def case_attach(root):
                     pass
     return None
 
+def case_release(root):
+    """The release script: archive name, layout, sha256 and the build flags."""
+    print("release")
+    out = os.path.join(root, "release-dist")
+    args_path = os.path.join(root, "release-zig-args.txt")
+    fake_zig = os.path.join(root, "fake-zig")
+    with open(fake_zig, "w") as f:
+        f.write("#!/bin/sh\n"
+                "printf '%s\\n' \"$@\" > \"$FAKE_ZIG_ARGS\"\n"
+                "prefix=\n"
+                "while [ $# -gt 0 ]; do\n"
+                "  case \"$1\" in\n"
+                "    --prefix) prefix=$2; shift 2 ;;\n"
+                "    *) shift ;;\n"
+                "  esac\n"
+                "done\n"
+                "mkdir -p \"$prefix/bin\"\n"
+                "printf '#!/bin/sh\\necho zaif 9.9.9\\n' > \"$prefix/bin/zaif\"\n"
+                "chmod 755 \"$prefix/bin/zaif\"\n")
+    os.chmod(fake_zig, 0o755)
+    script = os.path.join(REPO, "tools", "release.sh")
+    env = dict(os.environ, FAKE_ZIG_ARGS=args_path)
+    proc = subprocess.run(
+        [script, "--target", "x86_64-linux-musl", "--version", "v9.9.9",
+         "--out", out, "--zig", fake_zig],
+        env=env, capture_output=True, text=True, timeout=60)
+    check("release.sh exits 0", proc.returncode == 0, proc.stderr[-400:])
+
+    archive = os.path.join(out, "zaif-v9.9.9-x86_64-linux-musl.tar.gz")
+    check("the archive is named after the tag and target", os.path.exists(archive))
+    with open(args_path) as f:
+        args = f.read().splitlines()
+    check("zig builds ReleaseSafe for the target",
+          "build" in args and "-Doptimize=ReleaseSafe" in args
+          and "-Dtarget=x86_64-linux-musl" in args, str(args)[:300])
+    check("zig gets the tag without its v as -Dversion",
+          "-Dversion=9.9.9" in args and "--prefix" in args, str(args)[:300])
+
+    base = "zaif-v9.9.9-x86_64-linux-musl"
+    with tarfile.open(archive, "r:gz") as tf:
+        members = tf.getmembers()
+        files = sorted(m.name for m in members if m.isfile())
+        check("the archive has one top-level directory",
+              all(m.name == base or m.name.startswith(base + "/") for m in members),
+              str([m.name for m in members])[:300])
+        check("the archive holds the binary and the three docs",
+              files == [base + "/LICENSE", base + "/README.md",
+                        base + "/THIRD_PARTY_NOTICES.md", base + "/zaif"],
+              str(files)[:300])
+        binary = tf.getmember(base + "/zaif") if base + "/zaif" in files else None
+        check("the archived binary is executable",
+              binary is not None and (binary.mode & 0o111) != 0)
+
+    with open(archive, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    with open(archive + ".sha256") as f:
+        line = f.read().strip()
+    check("the .sha256 file names the archive and matches its bytes",
+          line == "%s  %s" % (digest, os.path.basename(archive)), line[:200])
+    return None
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -2076,6 +2140,7 @@ CASES = {
     "facet": case_facet,
     "log": case_log,
     "attach": case_attach,
+    "release": case_release,
 }
 
 
