@@ -15,6 +15,7 @@ const registry = @import("registry.zig");
 const facet = @import("facet.zig");
 const attach = @import("attach.zig");
 const capabilities = @import("capabilities.zig");
+const guard = @import("guard.zig");
 const migrate = @import("migrate.zig");
 const export_mod = @import("export.zig");
 
@@ -46,6 +47,7 @@ const Args = struct {
     commands: bool = false,
     attach: bool = false,
     capabilities: bool = false,
+    guard: bool = false,
     migrate: bool = false,
     migrate_dry_run: bool = false,
     migrate_check: bool = false,
@@ -172,6 +174,8 @@ pub fn parseArgs(
             args.attach = true;
         } else if (std.mem.eql(u8, arg, "capabilities")) {
             args.capabilities = true;
+        } else if (std.mem.eql(u8, arg, "guard")) {
+            args.guard = true;
         } else if (std.mem.eql(u8, arg, "migrate")) {
             args.migrate = true;
         } else if (std.mem.eql(u8, arg, "export")) {
@@ -509,6 +513,17 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         std.process.exit(code);
     }
 
+    if (args.guard) {
+        const code = guard.run(alloc, io, .{
+            .session = args.session,
+            .json = args.json,
+        }) catch |err| {
+            std.debug.print("zaif guard: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
     const code = agent.run(alloc, io, .{
         .session_name = args.session,
         .prompt = args.prompt,
@@ -566,6 +581,8 @@ fn printHelp() void {
         \\  zaif web --status            browser gateway and per session access
         \\  zaif capabilities [--session NAME] [--json]
         \\                               the effective capability summary of a session
+        \\  zaif guard [--session NAME] [--json]
+        \\                               the instruction guard: protected files and what changed last run
         \\
         \\ATTACH (zaif attach):
         \\      --session NAME     session of the running REPL (default: default)
@@ -893,6 +910,22 @@ test "zaif main parses capabilities with a session and json" {
     var plain = try parseArgs(alloc, &.{"capabilities"}, &failure);
     defer plain.images.deinit(alloc);
     try std.testing.expect(plain.capabilities);
+    try std.testing.expectEqualStrings("default", plain.session);
+}
+
+test "zaif main parses the instruction guard command" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+    var args = try parseArgs(alloc, &.{ "guard", "--session", "dev", "--json" }, &failure);
+    defer args.images.deinit(alloc);
+    try std.testing.expect(args.guard);
+    try std.testing.expect(args.json);
+    try std.testing.expectEqualStrings("dev", args.session);
+    try std.testing.expect(args.prompt == null);
+
+    var plain = try parseArgs(alloc, &.{"guard"}, &failure);
+    defer plain.images.deinit(alloc);
+    try std.testing.expect(plain.guard);
     try std.testing.expectEqualStrings("default", plain.session);
 }
 

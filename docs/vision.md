@@ -82,8 +82,14 @@ The agent should be able to grow its own command surface:
   `<AI root>/command-registry.json`, the next prompt names the top few
   (`Commands that have paid off before: ...`) and `zaif commands [--json]`
   shows the whole registry,
-- next: safe capability boundaries so self-extension does not become
-  self-modification of the agent's own trust model.
+- now: the instruction guard: before a task it snapshots the files that
+  shape the agent's own instructions (persona or facet, AGENTS.md, skills,
+  memory, config.json, autocli adapters) and after each bash call it reports
+  a changed one on stderr, in the life log and in `zaif guard [--json]`.
+  It detects; it does not block,
+- next: a real capability boundary — a sandbox or a separate account — so
+  self-extension does not become self-modification of the agent's own trust
+  model.
 
 ## What zaif is not
 

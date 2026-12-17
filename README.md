@@ -42,7 +42,7 @@ the agent may do.
 | Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal | host integration beyond zeg (panes, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images, `temperature`/`max_tokens`/`extra_headers`, usage hints and project commands in the prompt | more provider types, richer priming |
 | Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md`, `zaif recall` search over memory, notes, transcript and life log, `instruction`, `zaif export` / `zaif import` session archives | richer recall |
-| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry | safer capability boundaries |
+| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry, instruction guard | a sandbox boundary beyond detection |
 
 ## Install
 
@@ -127,6 +127,7 @@ zaif --stats                             # spend across sessions
 | `zaif facet use NAME [--session NAME]` | Make that session use the facet (one shared memory store) |
 | `zaif log [--json] [--limit N] [--session NAME]` | The life log: one line per finished task |
 | `zaif commands [--json]` | The command registry: commands that paid off before, with ok/use counts |
+| `zaif guard [--json] [--session NAME]` | The instruction guard: the files that shape the prompt, and what changed last run |
 | `zaif attach --session NAME` | Attach another terminal to a running REPL (same output and input) |
 | `zaif capabilities [--session NAME] [--json]` | The effective capability summary of a session: workdir, limits, env filter, web channel, attach socket (sandbox: none) |
 | `zaif migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (version 1), with backups |
@@ -321,6 +322,24 @@ Current mechanics:
   code of the whole bash call, and a record is a hint, not proof that the
   command still exists.
 
+## Instruction guard
+
+The instruction guard notices when a run changes the files that shape what the
+agent is told. Before a task it snapshots (sha256 + size) the shared and
+session `config.json`, the active persona or facet file, the `AGENTS.md`
+candidates the workdir lookup walks, every skill file, the memory index and
+notes, and the autocli adapters. After each bash tool call and at the end of
+the task it diffs again: a changed path is printed on stderr as
+`[harness] instruction file changed during this run: <path> (skill, modified)`,
+added to the task's life log entry as `instruction_changes`, and kept with the
+protected list in `<session>/state/guard.json`.
+
+`zaif guard [--json] [--session NAME]` prints the switch, what is protected
+and what changed last run. `"guard_instructions": false` turns the snapshot,
+warnings and report off. The guard detects changes after the fact; it does not
+block, ask or revert them, and a command can edit a file between two
+snapshots. The real boundary is the OS account, a container or a VM.
+
 ## Configuration
 
 A session's `config.json` (all keys optional):
@@ -347,6 +366,7 @@ A session's `config.json` (all keys optional):
   "memory_max_chars": 4000,
   "life_log": true,
   "command_registry": true,
+  "guard_instructions": true,
   "repeat_guard": 5,
   "compact_over_tokens": 0,
   "compact_at_window_fraction": 0,
@@ -433,8 +453,11 @@ prompt and how far to trust it, the web gateway and the attach socket, and
 every limit with where it is enforced — is
 [docs/capabilities.md](docs/capabilities.md). `zaif capabilities [--session
 NAME] [--json]` prints a session's effective summary, including `sandbox:
-none`. Read [docs/guide.md](docs/guide.md) before pointing it at code you do
-not trust, and use a container or a separate account for untrusted work.
+none`. The instruction guard reports on stderr when a run changes an
+instruction source (persona, `AGENTS.md`, skills, memory, config); it detects
+after the fact and does not block. Read [docs/guide.md](docs/guide.md) before
+pointing it at code you do not trust, and use a container or a separate
+account for untrusted work.
 
 ## Testing
 
@@ -450,6 +473,10 @@ not trust, and use a container or a separate account for untrusted work.
   1.0 features: a first day, two facets over one memory store, migrating an
   old session, attaching a second terminal, `zaif capabilities` and the
   prompt surface (skills, the zcli note).
+- the instruction guard is covered by unit tests in `src/guard.zig` and the
+  `guard` smoke case (a bash call that writes a skill file warns, is in
+  the life log and in `zaif guard`; a quiet run clears it; the switch off is
+  quiet).
 - `tools/ai-smoke/live.py`: optional live-model evaluation
   (`ZAIF_AI_LIVE=1`, spends real tokens).
 

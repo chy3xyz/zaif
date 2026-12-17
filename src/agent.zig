@@ -44,6 +44,7 @@ const lifelog = @import("lifelog.zig");
 const registry = @import("registry.zig");
 const facet = @import("facet.zig");
 const attach = @import("attach.zig");
+const guard = @import("guard.zig");
 
 pub const Config = config.Config;
 const getStr = config.getStr;
@@ -861,6 +862,9 @@ const Ctx = struct {
     environ: *std.process.Environ.Map,
     seq: u32 = 0,
     headless: bool = true,
+    /// Instruction-source paths the guard saw change during the latest task.
+    /// Set by finishGuardTask before runTask returns; recordLifeLog reads it.
+    guard_changes: []const []const u8 = &.{},
 };
 
 const TaskResult = union(enum) {
@@ -936,6 +940,20 @@ fn runTask(ctx: *Ctx) !TaskResult {
     ag.changes_reported = false;
     ag.changes_root = workdir;
     if (cfg.report_changes) ag.changes_before = changes.take(a, io, workdir, changes.MAX_ENTRIES);
+
+    // The instruction guard: snapshot the files that shape the prompt before
+    // the loop, then poll after every bash call and at the end of the task. It
+    // is a detector: a warning never stops the loop.
+    ctx.guard_changes = &.{};
+    var guard_tracker: ?guard.Tracker = null;
+    if (cfg.guard_instructions) {
+        guard_tracker = guard.Tracker.init(alloc, io, paths.base, paths.dir, cfg, workdir) catch |err| blk: {
+            stderrPrint("zaif: the instruction guard could not take a snapshot: {s}\n", .{@errorName(err)});
+            break :blk null;
+        };
+    }
+    var guard_reported: usize = 0;
+    defer if (guard_tracker) |*gt| finishGuardTask(ctx, gt, &guard_reported);
 
     var empty_replies: u32 = 0;
     var image_strips: u32 = 0;
@@ -1210,6 +1228,7 @@ fn runTask(ctx: *Ctx) !TaskResult {
                     failed = true;
                 }
             }
+            if (guard_tracker) |*gt| reportGuardChanges(gt, &guard_reported);
             if (failed) {
                 if (ran_cmd) |cmd| {
                     var seen = false;
@@ -1569,6 +1588,56 @@ fn runRepl(ctx: *Ctx) !u8 {
     }
 }
 
+/// Print instruction-source changes the tracker has not reported yet and
+/// remember how many it knows about, so the next poll only reports new ones.
+fn reportGuardChanges(gt: *guard.Tracker, reported: *usize) void {
+    gt.poll() catch |err| {
+        stderrPrint("zaif: the instruction guard could not check for changes: {s}\n", .{@errorName(err)});
+        return;
+    };
+    while (reported.* < gt.changes.items.len) : (reported.* += 1) {
+        const ch = gt.changes.items[reported.*];
+        stderrPrint("[harness] instruction file changed during this run: {s} ({s}, {s})\n", .{ ch.path, ch.kind, @tagName(ch.change) });
+    }
+}
+
+/// The end of a task's guard: a last poll, the path list the life log entry
+/// records, and the <session>/state/guard.json report zaif guard reads.
+fn finishGuardTask(ctx: *Ctx, gt: *guard.Tracker, reported: *usize) void {
+    reportGuardChanges(gt, reported);
+
+    var paths: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (gt.changes.items) |ch| {
+        var seen = false;
+        for (paths.items) |prev| {
+            if (std.mem.eql(u8, prev, ch.path)) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) continue;
+        const copy = ctx.alloc.dupe(u8, ch.path) catch return;
+        paths.append(ctx.alloc, copy) catch {
+            ctx.alloc.free(copy);
+            return;
+        };
+    }
+    if (paths.items.len > 0) {
+        ctx.guard_changes = paths.toOwnedSlice(ctx.alloc) catch |err| blk: {
+            stderrPrint("zaif: the instruction guard could not record its change list: {s}\n", .{@errorName(err)});
+            break :blk &.{};
+        };
+    } else {
+        paths.deinit(ctx.alloc);
+    }
+
+    var tsbuf: [32]u8 = undefined;
+    const ts = lifelog.isoTimestamp(&tsbuf, std.Io.Timestamp.now(ctx.io, .real).nanoseconds);
+    gt.writeReport(ctx.session_name, ts) catch |err| {
+        stderrPrint("zaif: the instruction guard could not write its report: {s}\n", .{@errorName(err)});
+    };
+}
+
 /// Record a finished task in the life log: one JSON line in the AI root,
 /// with the per-task delta of the session counters. Best effort: a failure is
 /// said on stderr and the task's result stands.
@@ -1598,6 +1667,7 @@ fn recordLifeLog(ctx: *Ctx, before: Meta, task_text: []const u8, outcome: TaskRe
         .cost_known = after.cost_known,
         .model = ctx.cfg.model,
         .task = first,
+        .instruction_changes = ctx.guard_changes,
     }) catch |err| {
         stderrPrint("zaif: cannot write the life log {s}: {s}\n", .{ path, @errorName(err) });
     };
@@ -2385,6 +2455,7 @@ test {
     _ = @import("zcli.zig");
     _ = @import("attach.zig");
     _ = @import("capabilities.zig");
+    _ = @import("guard.zig");
     _ = @import("migrate.zig");
     _ = @import("export.zig");
 }
