@@ -28,6 +28,7 @@ Two layers, both run against the real `zaif` binary:
 | resume | `max_turns` truncation exits 1 and the next run continues the same transcript |
 | elapsed | a resumed run reports its own duration, not the age of the session |
 | autocli | the prompt notes autocli only when it is on PATH, and lists adapter commands the agent already wrote |
+| zcli | the prompt notes zcli only when it is on PATH, and uses the project wording (zcli guide, zcli tree, src/commands) in a zcli project |
 | queue | provider `queue`: no API key, a request file and a reply file answer the turn, a queued tool call runs in the workdir, zero tokens |
 | skills | `skills_dir` files reach the prompt, a project file replaces the global one, `zaif skills --json/--check` |
 | probe | a request to a blackholed address fails inside the connect budget instead of parking |

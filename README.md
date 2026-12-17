@@ -22,9 +22,10 @@ use it.
   instruction can be set per session; multiple persona facets sharing one
   memory store are on the roadmap.
 - **Self-extending CLI.** `extra_tools` advertises commands already on
-  `PATH`; the `zedit` prototype shows a small command the agent can keep
-  using; the roadmap is an agent that grows its own command surface (in the
-  spirit of zcli) instead of waiting for a release.
+  `PATH`; autocli adapters and zcli projects reach the prompt when their
+  tools are installed; the `zedit` prototype shows a small command the agent
+  can keep using; the roadmap is an agent that grows its own command surface
+  instead of waiting for a release.
 
 ## Status
 
@@ -37,7 +38,7 @@ products.
 | Terminal | one static binary, REPL + one-shot, SSH-friendly | host integration beyond zeg (panes, attach, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
 | Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, `memory/index.md` and `instruction` | several facets (DID-style identities) sharing one store |
-| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype | agent-authored commands, zcli integration, tool registry |
+| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge | agent-authored commands, a tool registry |
 
 ## Install
 
@@ -168,7 +169,18 @@ store.
 - zaif lists the commands you already wrote, read from
   `~/.autocli/adapters/<site>/<command>.yaml` (up to 20, the rest is left to
   `autocli list`), so the model does not spend a call discovering them.
-- Planned: a zcli bridge.
+- **A zcli bridge.** With [zcli](https://zcli.sh) on `PATH`, zaif adds one
+  short paragraph to the prompt. In a zcli project (a `build.zig.zon` that
+  names zcli, or a `src/commands` directory found walking up from the
+  workdir), commands are files under `src/commands` and folders are groups:
+  read `zcli guide` first, then `zcli tree --show-options` for existing
+  commands, change structure with `zcli add command`, `zcli add arg`,
+  `zcli add option`, `zcli mv` and `zcli rm command`, and verify with
+  `zig build test`. Outside a project the note just names the framework and
+  its guide. `zcli init NAME --defaults`, `zcli dev` and `zcli release`
+  cover scaffolding, rebuilds and shipping. zcli is a separate MIT project;
+  zaif does not bundle it.
+- Planned: a registry that remembers which commands paid off.
 
 ## Configuration
 

@@ -54,8 +54,12 @@ The agent should be able to grow its own command surface:
   prototype is a small command the agent can keep using; and with
   [autocli](https://github.com/chy3xyz/autocli) on `PATH` the agent writes a command
   as a YAML adapter once and every later session can call it, with the ones it
-  already wrote listed in the prompt,
-- next: a zcli bridge, and a registry that remembers which commands paid off,
+  already wrote listed in the prompt; and the zcli bridge: with
+  [zcli](https://zcli.sh) on `PATH` the prompt points at the version-matched
+  `zcli guide`, the existing `zcli tree --show-options`, the structural
+  `zcli add`/`mv`/`rm` commands and `zig build test`, with project wording
+  inside a zcli project,
+- next: a registry that remembers which commands paid off,
 - later: safe capability boundaries so self-extension does not become
   self-modification of the agent's own trust model.
 
@@ -86,9 +90,10 @@ The agent should be able to grow its own command surface:
    block, with `zaif persona [--init]` to show it; and the memory index:
    `memory/index.md` in the session directory (or `memory_dir`) is the
    long-term index the agent curates, shown in the system prompt with its
-   note files, with `zaif memory [--init]`; and the life log: one JSON line per
-   finished task in `life.log` (`zaif log`).
+   note files, with `zaif memory [--init]`; the life log: one JSON line per
+   finished task in `life.log` (`zaif log`); and the zcli bridge: with zcli on
+   PATH the prompt names the guide, the command tree, the scaffolder and
+   `zig build test`, with project wording in a zcli project.
 5. **1.0** — stable session format, migration tools, packaging (macOS/Linux
    release artifacts), and a documented capability model. Still open:
-   multiple persona facets, attach to a running agent from the CLI and the
-   zcli bridge.
+   multiple persona facets and attach to a running agent from the CLI.

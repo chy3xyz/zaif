@@ -7,6 +7,7 @@ const config = @import("config.zig");
 const Config = config.Config;
 const provider = @import("provider.zig");
 const bash_tool = @import("bash_tool.zig");
+const zcli = @import("zcli.zig");
 
 pub const system_prompt_md = @embedFile("prompt.md");
 
@@ -173,6 +174,41 @@ pub fn autocliNote(alloc: std.mem.Allocator, io: Io) ![]const u8 {
     return std.fmt.allocPrint(alloc, "{s}{s}", .{ autocli_note, listed });
 }
 
+/// zcli is a Zig CLI framework: a file is a command, a folder is a group, and
+/// its meta-CLI scaffolds structure instead of the model editing generated
+/// wiring. The note only appears when zcli is on PATH, because the prompt is
+/// paid for on every request. Inside a zcli project the guide is the
+/// version-matched reference and the command tree is the state to read first.
+pub const zcli_note =
+    "zcli is installed: a Zig CLI framework where commands are files under " ++
+    "src/commands and folders are groups. In a zcli project, read `zcli guide` " ++
+    "first, then `zcli tree --show-options` for the existing commands, args and " ++
+    "options. Change structure with `zcli add command`, `zcli add arg`, " ++
+    "`zcli add option`, `zcli mv` and `zcli rm command`; write the execute body " ++
+    "and verify with `zig build test`. `zcli init NAME --defaults` scaffolds a " ++
+    "new project.\n";
+
+/// The same paragraph once the workdir is known to be a zcli project.
+pub const zcli_project_note =
+    "This is a zcli project: commands are files under src/commands and folders " ++
+    "are groups. Read `zcli guide` first (it matches the zcli your build.zig.zon " ++
+    "pins), then `zcli tree --show-options` to see existing commands, args and " ++
+    "options. Change structure with `zcli add command`, `zcli add arg`, " ++
+    "`zcli add option`, `zcli mv` and `zcli rm command`, write the execute body, " ++
+    "and verify with `zig build test`.\n";
+
+pub fn renderZcliNote(alloc: std.mem.Allocator, is_project: bool) ![]const u8 {
+    return alloc.dupe(u8, if (is_project) zcli_project_note else zcli_note);
+}
+
+/// The zcli paragraph when the meta-CLI is installed, an empty string
+/// otherwise. The project wording is decided by walking the workdir upwards
+/// (src/zcli.zig): a plain checkout only gets the general note.
+pub fn zcliNote(alloc: std.mem.Allocator, io: Io, workdir: []const u8) ![]const u8 {
+    if (!try zcli.onPath(alloc, io)) return alloc.dupe(u8, "");
+    return renderZcliNote(alloc, try zcli.isProject(alloc, io, workdir));
+}
+
 /// Cheap or small models: they get the list plus an explicit nudge towards it.
 const WEAK_MARKERS = [_][]const u8{ "flash", "mini", "small", "lite", "nano", "haiku", "7b", "8b", "32b", "turbo", "cheap" };
 
@@ -333,6 +369,34 @@ test "auto profile nudges cheap models only" {
     try std.testing.expectEqual(ToolProfile.minimal, resolveProfile(.{ .model = "claude-opus-4" }));
     try std.testing.expectEqual(ToolProfile.minimal, resolveProfile(.{ .model = "who-knows" }));
     try std.testing.expectEqual(ToolProfile.off, resolveProfile(.{ .tool_profile = "off" }));
+}
+
+test "the zcli notes point at the guide, the tree and the scaffolder" {
+    for ([_][]const u8{ zcli_note, zcli_project_note }) |note| {
+        try std.testing.expect(std.mem.indexOf(u8, note, "zcli guide") != null);
+        try std.testing.expect(std.mem.indexOf(u8, note, "zcli tree --show-options") != null);
+        try std.testing.expect(std.mem.indexOf(u8, note, "zcli add command") != null);
+        try std.testing.expect(std.mem.indexOf(u8, note, "zcli add arg") != null);
+        try std.testing.expect(std.mem.indexOf(u8, note, "zcli add option") != null);
+        try std.testing.expect(std.mem.indexOf(u8, note, "zcli mv") != null);
+        try std.testing.expect(std.mem.indexOf(u8, note, "zcli rm command") != null);
+        try std.testing.expect(std.mem.indexOf(u8, note, "zig build test") != null);
+        // Paid for on every request: keep the note to a couple of lines.
+        try std.testing.expect(note.len < 520);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, zcli_project_note, "This is a zcli project") != null);
+    try std.testing.expect(std.mem.indexOf(u8, zcli_project_note, "src/commands") != null);
+    try std.testing.expect(std.mem.indexOf(u8, zcli_note, "This is a zcli project") == null);
+}
+
+test "renderZcliNote picks the project wording" {
+    const alloc = std.testing.allocator;
+    const plain = try renderZcliNote(alloc, false);
+    defer alloc.free(plain);
+    try std.testing.expectEqualStrings(zcli_note, plain);
+    const project = try renderZcliNote(alloc, true);
+    defer alloc.free(project);
+    try std.testing.expectEqualStrings(zcli_project_note, project);
 }
 
 // ---------------------------------------------------------------------------

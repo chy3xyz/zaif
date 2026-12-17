@@ -1695,6 +1695,15 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         if (tools_note.len > 0) alloc.free(tools_note);
         tools_note = with_autocli;
     }
+    // zcli: the Zig CLI framework's meta-CLI. The note appears only when it
+    // is installed, with project wording when the workdir is a zcli project.
+    const zcli = try prompt_text.zcliNote(alloc, io, cfg.workdir.?);
+    defer alloc.free(zcli);
+    if (zcli.len > 0) {
+        const with_zcli = try std.fmt.allocPrint(alloc, "{s}\n{s}\n", .{ tools_note, zcli });
+        if (tools_note.len > 0) alloc.free(tools_note);
+        tools_note = with_zcli;
+    }
     // Skills: files written ahead of time (by a person or a local agent) that the
     // model may read instead of working the same answer out again. Built once per
     // run, so the paragraph stays in the cached prompt prefix.
@@ -2088,4 +2097,5 @@ test {
     _ = @import("persona.zig");
     _ = @import("memory.zig");
     _ = @import("lifelog.zig");
+    _ = @import("zcli.zig");
 }

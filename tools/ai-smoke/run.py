@@ -26,6 +26,7 @@ testing kept regressing:
   web        the browser gateway: page, assets, token gating, a terminal over a WebSocket
   repl-new   a session that has never run opens the REPL instead of refusing
   autocli    the prompt teaches autocli only when it is installed
+  zcli       the prompt notes zcli only when installed, with wording for a zcli project
   queue      provider queue: no API call, a request file and a reply file answer the turn
   skills     skills_dir and project_skills_dir reach the prompt; zaif skills lists and checks
   probe      a request to an unreachable endpoint fails inside the connect budget
@@ -1433,6 +1434,77 @@ def case_autocli(root):
     return None
 
 
+def case_zcli(root):
+    """The prompt notes zcli only when installed, with wording for a zcli project.
+
+    zcli's meta-CLI is how a zcli-based CLI is grown: zcli guide is the
+    version-matched reference, zcli tree --show-options the current command
+    tree, and zcli add/mv/rm the structural edits. Those commands only work
+    when zcli is on PATH, so without it the prompt must stay silent.
+    """
+    print("zcli")
+    # No path in this case may contain "zcli": the workdir reaches the prompt.
+    env = Env(root, "zc")
+    work = os.path.join(root, "work-zc")
+    os.makedirs(os.path.join(work, ".git"), exist_ok=True)  # a checkout boundary
+    bindir = os.path.join(root, "bin-zc")
+    os.makedirs(bindir, exist_ok=True)
+    stub = os.path.join(bindir, "zcli")
+    with open(stub, "w") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(stub, 0o755)
+
+    _, port, log = start_server(root, "zc", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+
+    def body():
+        reqs = requests_of(log)
+        return json.dumps(reqs[-1]["body"]) if reqs else ""
+
+    bare = env.env()
+    bare["PATH"] = "/usr/bin:/bin"
+    proc = subprocess.run([ZAIF, "-p", "Say hello.", "--session", env.session,
+                           "--workdir", work],
+                          env=bare, cwd=work, capture_output=True, text=True, timeout=90)
+    check("exit 0 without zcli", proc.returncode == 0, proc.stderr[-300:])
+    text = body()
+    check("no zcli note when it is not installed",
+          "zcli guide" not in text and "zcli is installed" not in text, text[-300:])
+
+    # With the meta-CLI on PATH the prompt names how to read and change a zcli CLI.
+    env.path_prepend = bindir
+    proc = env.run("Say hello again.", work)
+    check("exit 0 with zcli on PATH", proc.returncode == 0, proc.stderr[-300:])
+    text = body()
+    check("the prompt names the zcli guide", "zcli guide" in text, text[-300:])
+    check("the prompt names the command tree", "zcli tree --show-options" in text, text[-300:])
+    check("the prompt names the structural commands",
+          "zcli add command" in text and "zcli add arg" in text
+          and "zcli add option" in text and "zcli mv" in text
+          and "zcli rm command" in text, text[-300:])
+    check("the prompt names the verification command", "zig build test" in text, text[-300:])
+    check("a plain workdir gets the general note only",
+          "This is a zcli project" not in text, text[-300:])
+
+    # A build.zig.zon naming zcli makes a project, and the walk finds it from
+    # a subdirectory: commands are files under src/commands.
+    project = os.path.join(root, "work-zcproj")
+    sub = os.path.join(project, "src", "commands", "users")
+    os.makedirs(sub, exist_ok=True)
+    with open(os.path.join(project, "build.zig.zon"), "w") as f:
+        f.write('.{ .name = .demo, .version = "0.1.0", .dependencies = .{ .zcli = .{ .url = "https://example.invalid/zcli" } } }\n')
+    proc = env.run("Add a users create command.", sub)
+    check("exit 0 in a zcli project", proc.returncode == 0, proc.stderr[-300:])
+    text = body()
+    check("the prompt says this is a zcli project",
+          "This is a zcli project" in text, text[-300:])
+    check("the project wording points at zcli guide and zcli tree",
+          "zcli guide" in text and "zcli tree --show-options" in text, text[-300:])
+    check("the project wording names src/commands as the command files",
+          "src/commands" in text, text[-300:])
+    return None
+
+
 def case_queue(root):
     """Provider queue: the turn goes to a directory, no API server is involved."""
     print("queue")
@@ -1767,6 +1839,7 @@ CASES = {
     "web": case_web,
     "repl-new": case_repl_new,
     "autocli": case_autocli,
+    "zcli": case_zcli,
     "queue": case_queue,
     "skills": case_skills,
     "probe": case_probe,

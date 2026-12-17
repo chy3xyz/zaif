@@ -205,7 +205,18 @@ to call one instead of writing a new adapter. That is one discovery call the
 model does not have to make. A flat `site_command.yaml` file is not listed
 (its site and command live inside the YAML); `autocli list` still shows it.
 
-Planned: a zcli bridge.
+- **zcli** is a Zig CLI framework: commands are files under `src/commands`,
+  folders are groups, and its meta-CLI scaffolds structure instead of hand
+  edits. When `zcli` is on `PATH`, zaif adds a short paragraph to the prompt:
+  read `zcli guide` first (it matches the version the project builds with),
+  `zcli tree --show-options` for the existing command tree, change structure
+  with `zcli add command`, `zcli add arg`, `zcli add option`, `zcli mv` and
+  `zcli rm command`, then verify with `zig build test`. In a zcli project
+  (a `build.zig.zon` naming zcli, or a `src/commands` directory found by
+  walking up from the workdir) the note says so and names the files; outside
+  one it only names the framework. `zcli init NAME --defaults` scaffolds a
+  project, `zcli dev` watches a rebuild, and `zcli release` cuts a release.
+  zcli is a separate MIT project (https://zcli.sh); zaif does not bundle it.
 
 ## Config reference
 
@@ -535,8 +546,10 @@ tool-call index is dropped, negative token counts meter as zero, and an
 out-of-range number in `config.json` leaves the defaults in force), the
 zero-token queue provider (a request file, a reply file, a tool call answered
 from the queue, no API key), skills (the prompt lists `skills_dir` files and a
-project file replaces the global one; `zaif skills --json/--check`), and a
-request to an unreachable address failing inside the connect budget.
+project file replaces the global one; `zaif skills --json/--check`), the zcli
+bridge (the note appears only when `zcli` is on PATH, and a zcli project found
+from a subdirectory gets the project wording), and a request to an unreachable
+address failing inside the connect budget.
 
 For model capability rather than harness behaviour, `tools/ai-smoke/live.py`
 runs four graded tasks against a real provider (it spends tokens; see
