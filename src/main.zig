@@ -35,6 +35,8 @@ const Args = struct {
     facet: bool = false,
     facet_action: ?[]const u8 = null,
     facet_name: ?[]const u8 = null,
+    /// --facet NAME: a facet for this run only, not saved to the config.
+    facet_override: ?[]const u8 = null,
     log: bool = false,
     attach: bool = false,
     capabilities: bool = false,
@@ -105,6 +107,8 @@ pub fn parseArgs(
             args.session_explicit = true;
         } else if (std.mem.eql(u8, arg, "--model")) {
             args.model = try optionValue(argv, &i, "--model", failure);
+        } else if (std.mem.eql(u8, arg, "--facet")) {
+            args.facet_override = try optionValue(argv, &i, "--facet", failure);
         } else if (std.mem.eql(u8, arg, "--workdir")) {
             args.workdir = try optionValue(argv, &i, "--workdir", failure);
         } else if (std.mem.eql(u8, arg, "--max-cost")) {
@@ -421,6 +425,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         .session_name = args.session,
         .prompt = args.prompt,
         .model_override = args.model,
+        .facet_override = args.facet_override,
         .workdir_override = args.workdir,
         .images = args.images.items,
         .max_cost_override = args.max_cost,
@@ -495,6 +500,7 @@ fn printHelp() void {
         \\  -p, --prompt TASK     The task; starts or continues a session
         \\      --session NAME    Agent session (default: default)
         \\      --model M         Override the model for this run
+        \\      --facet NAME      Use this persona facet for this run only (not saved)
         \\      --workdir DIR     Working directory for the bash tool
         \\      --max-cost USD    Stop before the next request once spent
         \\  -i, --image FILE      Attach an image to the first user message
@@ -743,6 +749,27 @@ test "zaif main parses facet list, init and use" {
     try std.testing.expectEqualStrings("use", use.facet_action.?);
     try std.testing.expectEqualStrings("engineer", use.facet_name.?);
     try std.testing.expectEqualStrings("dev", use.session);
+}
+
+test "zaif main parses the --facet override" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+
+    var args = try parseArgs(alloc, &.{ "-p", "hi", "--facet", "engineer" }, &failure);
+    defer args.images.deinit(alloc);
+    try std.testing.expectEqualStrings("engineer", args.facet_override.?);
+    try std.testing.expect(!args.facet);
+    try std.testing.expectEqualStrings("hi", args.prompt.?);
+
+    var repl = try parseArgs(alloc, &.{ "--facet", "poet", "--session", "dev" }, &failure);
+    defer repl.images.deinit(alloc);
+    try std.testing.expectEqualStrings("poet", repl.facet_override.?);
+    try std.testing.expectEqualStrings("dev", repl.session);
+    try std.testing.expect(repl.prompt == null);
+
+    failure = .{};
+    try std.testing.expectError(error.MissingValue, parseArgs(alloc, &.{"--facet"}, &failure));
+    try std.testing.expectEqualStrings("--facet", failure.option);
 }
 
 test "zaif main parses capabilities with a session and json" {

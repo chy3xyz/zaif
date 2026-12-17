@@ -67,8 +67,8 @@ reach.
 ## Command reference
 
 ```
-zaif -p "TASK" [--session NAME] [--model M] [--workdir DIR] [--max-cost USD]
-                [--no-project]
+zaif -p "TASK" [--session NAME] [--model M] [--facet NAME] [--workdir DIR]
+                [--max-cost USD] [--no-project]
 zaif --list [--json]
 zaif --stats [--json]
 zaif skills [--json] [--check] [--session NAME]
@@ -91,6 +91,7 @@ zaif migrate [--session NAME] [--dry-run] [--check]
 | `-p`, `--prompt TASK` | The task; starts (or continues) the session |
 | `--session NAME` | Agent session name (default: `default`) |
 | `--model M` | Override the model for this run |
+| `--facet NAME` | Use that persona facet for this run only (not persisted) |
 | `--workdir DIR` | Working directory for the bash tool |
 | `--max-cost USD` | Stop before the next request once the session has spent this much (0 = no limit) |
 | `-i`, `--image PATH` | Attach an image to the prompt (repeatable) |
@@ -108,6 +109,7 @@ type a task per line; REPL commands:
 | Command | Meaning |
 | --- | --- |
 | `/model M` | Switch model (persisted in the session config) |
+| `/facet [NAME]` | Print the current facet; `/facet NAME` switches and persists it, rebuilding the prompt for the next turn |
 | `/status` | Meter totals for this session so far |
 | `/tools` | Which tools the prompt advertises, plus priming and compaction settings |
 | `/compact TOKENS` | Set (and persist) the compaction threshold; `/compact` alone prints it |
@@ -252,6 +254,13 @@ moment you connect. If the socket is missing, the command exits 1 and says so.
   `facet` into that session's `config.json` (creating the directory if
   needed, other keys kept) and prints the file a run will read. A missing or
   blank facet file adds no persona block and prints a note to stderr.
+  `zaif --facet NAME` applies a facet to one run only and never writes it to
+  the config; an invalid name exits 2 and a missing file exits 1, both before
+  any request. In the REPL, `/facet` prints the current facet and `/facet
+  NAME` switches this session, persists the name to its config, and rebuilds
+  the system prompt for the following turns: the persona block changes and the
+  default memory store follows the new facet. An invalid or missing facet
+  name is refused and the current facet is kept.
 - `memory/index.md` in the session directory is the long-term memory index
   the agent curates across runs: one line per thing worth remembering next
   time. It becomes a `## Memory index` block of the system prompt; `*.md` note
@@ -352,7 +361,7 @@ directory (see above), field by field.
 | `project_max_chars` | `8000` | How much of that file goes into the prompt (0 = all of it) |
 | `persona_file` | session `persona.md` | Persona document to use instead; relative paths resolve from the AI directory root |
 | `persona_max_chars` | `4000` | How much of the persona file goes into the prompt (0 = all of it) |
-| `facet` | unset | Name of a persona facet: its file replaces `persona.md`/`persona_file` as the `## Persona` block, and the default memory store becomes `<AI root>/memory` |
+| `facet` | unset | Name of a persona facet: its file replaces `persona.md`/`persona_file` as the `## Persona` block, and the default memory store becomes `<AI root>/memory`; `--facet NAME` overrides it for one run and REPL `/facet NAME` switches it (persisted) |
 | `facets_dir` | `<AI root>/facets` | Directory of `<name>.md` facet files; relative paths resolve from the AI directory root |
 | `memory_dir` | session `memory/` (`<AI root>/memory` with a facet) | Long-term memory store: `index.md` plus note files; relative paths resolve from the AI directory root |
 | `memory_max_chars` | `4000` | How much of the memory index goes into the prompt (0 = all of it) |
@@ -655,6 +664,8 @@ bridge (the note appears only when `zcli` is on PATH, and a zcli project found
 from a subdirectory gets the project wording), a request to an unreachable
 address failing inside the connect budget, persona facets (a named facet
 replaces `persona.md` and shares one memory store; `zaif facet list/init/use`),
+`--facet` per-run overrides and the REPL `/facet` switch (persisted, the prompt
+rebuilt for the next turn, a missing or invalid name changes nothing),
 and the attach socket (a running REPL, a second client that sees the reply and
 sends a task while the lock is held, owner-only permissions, and the socket
 going away on exit), the capability summary (text and `--json`: sandbox

@@ -33,6 +33,7 @@ testing kept regressing:
   persona    the session persona.md reaches the system prompt; persona_file overrides it
   memory     the memory index and its notes reach the prompt; memory_dir overrides it
   facet      a named persona facet replaces persona.md and shares one memory store
+  facet-switch  --facet overrides one run only; REPL /facet switches, persists and rebuilds the prompt
   log        the life log: one JSON line per finished task and `zaif log`
   migrate    an old-style session gains format version 1, a backup and a matching sha; --dry-run/--check write nothing
   attach     a second terminal attaches to a running REPL over its local socket
@@ -1845,6 +1846,106 @@ def case_facet(root):
     check("facets_dir overrides the facets directory", "calm analyst" in sys4, sys4[-200:])
     return None
 
+def case_facet_switch(root):
+    """--facet overrides one run only; REPL /facet switches, persists and rebuilds the prompt."""
+    print("facet-switch")
+    env = Env(root, "fsw")
+    work = os.path.join(root, "work-fsw")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "fsw", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY")
+
+    fdir = os.path.join(env.ai, "facets")
+    os.makedirs(fdir, exist_ok=True)
+    with open(os.path.join(fdir, "engineer.md"), "w") as f:
+        f.write("# Engineer\nYou are a terse engineer.\n")
+    with open(os.path.join(fdir, "poet.md"), "w") as f:
+        f.write("# Poet\nYou are a short-verse poet.\n")
+    with open(os.path.join(env.dir, "persona.md"), "w") as f:
+        f.write("# Persona\nYou are a patient teacher.\n")
+    sess_mem = os.path.join(env.dir, "memory")
+    os.makedirs(sess_mem, exist_ok=True)
+    with open(os.path.join(sess_mem, "index.md"), "w") as f:
+        f.write("- SESSION-ONLY fact\n")
+    shared_mem = os.path.join(env.ai, "memory")
+    os.makedirs(shared_mem, exist_ok=True)
+    with open(os.path.join(shared_mem, "index.md"), "w") as f:
+        f.write("- SHARED-FACET fact\n")
+
+    # One-shot: --facet applies to this run only.
+    proc = env.run("Say hello.", work, extra=["--facet", "engineer"])
+    check("--facet one-shot run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    sys1 = system_text(requests_of(log)[-1]["body"])
+    check("--facet puts the facet in the system prompt",
+          "terse engineer" in sys1 and "patient teacher" not in sys1, sys1[-300:])
+    check("--facet moves the prompt to the shared memory store",
+          "SHARED-FACET fact" in sys1 and "SESSION-ONLY fact" not in sys1, sys1[-300:])
+    with open(os.path.join(env.dir, "config.json")) as f:
+        cfg = json.load(f)
+    check("--facet is not saved to the session config", not cfg.get("facet"), str(cfg)[:200])
+
+    # An invalid name exits 2 and a missing file exits 1, both before a request.
+    before = len(requests_of(log))
+    bad = env.run("This must not run.", work, extra=["--facet", "../evil"])
+    check("--facet rejects an invalid name with exit 2",
+          bad.returncode == 2 and "invalid facet name" in bad.stderr and len(requests_of(log)) == before,
+          bad.stderr[-200:])
+    missing = env.run("This must not run.", work, extra=["--facet", "ghost"])
+    check("--facet refuses a facet whose file does not exist",
+          missing.returncode == 1 and "ghost.md" in missing.stderr and len(requests_of(log)) == before,
+          missing.stderr[-200:])
+    with open(os.path.join(env.dir, "config.json")) as f:
+        cfg = json.load(f)
+    check("a refused --facet leaves the config unchanged", not cfg.get("facet"), str(cfg)[:200])
+
+    # REPL: /facet prints the current one; /facet NAME persists and is active next turn.
+    before = len(requests_of(log))
+    repl = subprocess.run(
+        [ZAIF, "--session", env.session], cwd=work, env=env.env(),
+        input="/facet\n/facet engineer\n/facet\nfirst turn\n/facet poet\nsecond turn\n/facet ghost\n/facet\n/quit\n",
+        capture_output=True, text=True, timeout=120)
+    check("repl /facet exits 0", repl.returncode == 0, repl.stderr[-300:])
+    out = repl.stdout
+    check("repl /facet with no name prints the current facet",
+          "facet: none" in out and "facet: engineer" in out and "facet: poet" in out, out[:400])
+    check("repl /facet persists the name", "facet switched, persisted" in out, out[-300:])
+    with open(os.path.join(env.dir, "config.json")) as f:
+        cfg = json.load(f)
+    check("repl /facet writes the facet into the session config", cfg.get("facet") == "poet", str(cfg)[:200])
+    reqs = requests_of(log)[before:]
+    check("repl /facet runs a request for each task", len(reqs) == 2, str(len(reqs)))
+    if len(reqs) == 2:
+        first_sys = system_text(reqs[0]["body"])
+        second_sys = system_text(reqs[1]["body"])
+        check("the turn after /facet engineer uses the engineer voice",
+              "terse engineer" in first_sys and "patient teacher" not in first_sys, first_sys[-300:])
+        check("the turn after /facet poet rebuilds the persona block",
+              "short-verse poet" in second_sys and "terse engineer" not in second_sys, second_sys[-300:])
+        check("the rebuilt prompt reads the shared memory store",
+              "SHARED-FACET fact" in second_sys and "SESSION-ONLY fact" not in second_sys, second_sys[-300:])
+    check("repl /facet refuses a missing facet file and keeps the current one",
+          "no facet file at" in out and "ghost.md" in out,
+          out[-300:])
+
+    # A REPL started with --facet uses the override but does not save it.
+    env2 = Env(root, "fsw-repl")
+    os.makedirs(env2.dir, exist_ok=True)
+    repl2 = subprocess.run(
+        [ZAIF, "--session", env2.session, "--facet", "poet"], cwd=work, env=env2.env(),
+        input="say hi\n/facet\n/model deepseek-chat\n/quit\n", capture_output=True, text=True, timeout=60)
+    check("--facet with the REPL exits 0", repl2.returncode == 0, repl2.stderr[-300:])
+    check("--facet at REPL start reaches the prompt",
+          "short-verse poet" in system_text(requests_of(log)[-1]["body"]),
+          system_text(requests_of(log)[-1]["body"])[-300:])
+    check("the REPL prints the override as the current facet", "facet: poet" in repl2.stdout, repl2.stdout[-200:])
+    with open(os.path.join(env2.dir, "config.json")) as f:
+        cfg2 = json.load(f)
+    check("--facet at REPL start is not persisted, even after another REPL config save",
+          not cfg2.get("facet") and cfg2.get("model") == "deepseek-chat", str(cfg2)[:200])
+    return None
+
 def case_memory(root):
     """The memory index: the agent's curated index.md reaches the prompt; memory_dir overrides it."""
     print("memory")
@@ -2367,6 +2468,7 @@ CASES = {
     "persona": case_persona,
     "memory": case_memory,
     "facet": case_facet,
+    "facet-switch": case_facet_switch,
     "log": case_log,
     "migrate": case_migrate,
     "attach": case_attach,

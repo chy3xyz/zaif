@@ -212,6 +212,8 @@ pub const RunOpts = struct {
     title_ctx: ?*anyopaque = null,
     prompt: ?[]const u8 = null,
     model_override: ?[]const u8 = null,
+    /// --facet NAME: use this persona facet for this run only (never saved).
+    facet_override: ?[]const u8 = null,
     workdir_override: ?[]const u8 = null,
     /// Extra image files attached with -i/--image (paths as given).
     images: []const []const u8 = &.{},
@@ -841,6 +843,14 @@ const Ctx = struct {
     ag: *Agent,
     api_key: []const u8,
     system_prompt: []const u8,
+    /// The prompt around the persona/memory blocks: the fixed rules and
+    /// tools note (lead), and the project instructions (tail). Kept so that
+    /// a REPL /facet can rebuild the middle without redoing the rest.
+    prompt_lead: []const u8,
+    prompt_tail: []const u8,
+    /// The facet config.json should keep on a REPL save. A --facet override
+    /// is per-run and never lands here until /facet names a new facet.
+    stored_facet: ?[]const u8,
     escalation: []const u8,
     title_fn: ?TitleFn = null,
     title_ctx: ?*anyopaque = null,
@@ -1286,6 +1296,16 @@ fn runTask(ctx: *Ctx) !TaskResult {
     return .max_turns;
 }
 
+/// Save the REPL's session config with the facet the session had stored.
+/// --facet is a per-run override, so other commands that persist config
+/// (/model, /budget, ...) must not make it stick; /facet updates
+/// ctx.stored_facet along with ctx.cfg.facet.
+fn saveReplConfig(ctx: *Ctx) !void {
+    var cfg = ctx.cfg.*;
+    cfg.facet = ctx.stored_facet;
+    try config.saveConfig(ctx.alloc, ctx.io, ctx.paths.config, cfg);
+}
+
 /// Interactive REPL over an existing session: `zaif` with no -p. Each line
 /// is a new task in the same transcript; the model keeps all context.
 fn runRepl(ctx: *Ctx) !u8 {
@@ -1311,7 +1331,7 @@ fn runRepl(ctx: *Ctx) !u8 {
         if (attach_srv) |srv| srv.stop();
     }
 
-    stderrPrint("zaif: interactive session {s} (commands: /model NAME, /status, /tokens [WINDOW], /tools, /compact TOKENS, /budget USD, /quit)\n", .{paths.dir});
+    stderrPrint("zaif: interactive session {s} (commands: /model NAME, /facet [NAME], /status, /tokens [WINDOW], /tools, /compact TOKENS, /budget USD, /quit)\n", .{paths.dir});
     if (attach_srv != null) stderrPrint("zaif: attach from another terminal: zaif attach --session {s}\n", .{ctx.session_name});
 
     var stdin_buf: [8192]u8 = undefined;
@@ -1346,11 +1366,44 @@ fn runRepl(ctx: *Ctx) !u8 {
                 continue;
             }
             ctx.cfg.model = try alloc.dupe(u8, arg);
-            try config.saveConfig(alloc, io, paths.config, ctx.cfg.*);
+            try saveReplConfig(ctx);
             ctx.model_slug = try meter.baseModel(alloc, ctx.cfg.model);
             ag.meta.model = try alloc.dupe(u8, ctx.cfg.model);
             try saveMeta(alloc, io, paths.meta, ag.meta);
             stdoutWriteAll("model switched, persisted\n");
+            continue;
+        }
+        if (std.mem.startsWith(u8, trimmed, "/facet")) {
+            const arg = std.mem.trim(u8, trimmed["/facet".len..], " \t");
+            if (arg.len == 0) {
+                stdoutWriteAll("facet: ");
+                stdoutWriteAll(facet.configured(ctx.cfg.*) orelse "none");
+                stdoutWriteAll("\n");
+                continue;
+            }
+            if (!facet.validName(arg)) {
+                stdoutWriteAll("zaif: invalid facet name \"");
+                stdoutWriteAll(arg);
+                stdoutWriteAll("\": use 1-32 lowercase letters, digits, '.', '_' or '-', not starting with '.'\n");
+                continue;
+            }
+            const facet_path = try facet.pathFor(alloc, paths.base, ctx.cfg.*, arg);
+            defer alloc.free(facet_path);
+            if (Io.Dir.cwd().access(io, facet_path, .{})) |_| {} else |_| {
+                stdoutWriteAll("zaif: no facet file at ");
+                stdoutWriteAll(facet_path);
+                stdoutWriteAll("\nwrite one with: zaif facet init ");
+                stdoutWriteAll(arg);
+                stdoutWriteAll("\n");
+                continue;
+            }
+            ctx.cfg.facet = try alloc.dupe(u8, arg);
+            ctx.stored_facet = ctx.cfg.facet;
+            try saveReplConfig(ctx);
+            // The persona block and the default memory store both follow the
+            // facet: rebuild the prompt over the same lead/tail for the next turn.
+            ctx.system_prompt = try composeSystemPrompt(alloc, io, paths, ctx.cfg.*, ctx.prompt_lead, ctx.prompt_tail);
+            stdoutWriteAll("facet switched, persisted\n");
             continue;
         }
         if (std.mem.eql(u8, trimmed, "/status")) {
@@ -1393,7 +1446,7 @@ fn runRepl(ctx: *Ctx) !u8 {
                 continue;
             }
             ctx.cfg.max_cost_usd = v;
-            try config.saveConfig(alloc, io, paths.config, ctx.cfg.*);
+            try saveReplConfig(ctx);
             if (v > 0) {
                 stdoutWriteAll("cost budget updated, persisted\n");
             } else {
@@ -1409,7 +1462,7 @@ fn runRepl(ctx: *Ctx) !u8 {
                     continue;
                 };
                 ctx.cfg.context_window = n;
-                try config.saveConfig(alloc, io, paths.config, ctx.cfg.*);
+                try saveReplConfig(ctx);
                 if (n > 0) {
                     stdoutWriteAll("context window updated, persisted\n");
                 } else {
@@ -1486,12 +1539,12 @@ fn runRepl(ctx: *Ctx) !u8 {
                 continue;
             };
             ctx.cfg.compact_over_tokens = n;
-            try config.saveConfig(alloc, io, paths.config, ctx.cfg.*);
+            try saveReplConfig(ctx);
             stdoutWriteAll("compaction threshold updated, persisted\n");
             continue;
         }
         if (trimmed[0] == '/') {
-            stdoutWriteAll("unknown command (try /model NAME, /status, /tokens [WINDOW], /tools, /compact TOKENS, /budget USD, /quit)\n");
+            stdoutWriteAll("unknown command (try /model NAME, /facet [NAME], /status, /tokens [WINDOW], /tools, /compact TOKENS, /budget USD, /quit)\n");
             continue;
         }
 
@@ -1537,6 +1590,90 @@ fn recordLifeLog(ctx: *Ctx, before: Meta, task_text: []const u8, outcome: TaskRe
     }) catch |err| {
         stderrPrint("zaif: cannot write the life log {s}: {s}\n", .{ path, @errorName(err) });
     };
+}
+
+/// The person-dependent blocks of the system prompt: the persona (a named
+/// facet, persona_file or persona.md) and the memory index whose default
+/// directory follows the facet. Reads those files again on every call, so a
+/// REPL /facet switch takes effect on the next request. `lead` is the rules
+/// and tools note; `tail` is the project instructions.
+fn composeSystemPrompt(
+    alloc: std.mem.Allocator,
+    io: Io,
+    paths: Paths,
+    cfg: Config,
+    lead: []const u8,
+    tail: []const u8,
+) ![]const u8 {
+    const memory_dir = try memory.dirFor(alloc, paths.base, paths.dir, cfg);
+    defer alloc.free(memory_dir);
+    ensureDirAll(alloc, memory_dir);
+    chmodOwnerOnly(alloc, memory_dir);
+
+    var out = try alloc.dupe(u8, lead);
+
+    // The persona document: a named facet when the config says so, else the
+    // session's persona.md or persona_file. A facet also moves the default
+    // memory store to <AI root>/memory (memory.dirFor).
+    {
+        const facet_name = facet.configured(cfg);
+        const persona_path = if (facet_name) |fname|
+            try facet.pathFor(alloc, paths.base, cfg, fname)
+        else
+            try persona.pathFor(alloc, paths.base, paths.dir, cfg);
+        defer alloc.free(persona_path);
+        const persona_note: ?persona.Note = persona.load(alloc, io, persona_path, cfg.persona_max_chars) catch |err| blk: {
+            stderrPrint("zaif: cannot read {s} {s}: {s}\n", .{ if (facet_name != null) "facet file" else "persona file", persona_path, @errorName(err) });
+            break :blk null;
+        };
+        defer if (persona_note) |p| alloc.free(p.text);
+        if (persona_note) |p| {
+            stderrPrint("[harness] {s}: {s} ({d} chars{s})\n", .{
+                if (facet_name != null) "facet" else "persona",
+                p.path,
+                p.chars,
+                if (p.truncated) ", truncated" else "",
+            });
+            const block = try persona.renderBlock(alloc, p);
+            const joined = try std.fmt.allocPrint(alloc, "{s}{s}", .{ out, block });
+            alloc.free(block);
+            alloc.free(out);
+            out = joined;
+        } else if (facet_name) |fname| {
+            // A configured facet that is missing or blank is worth a note: the run
+            // still works, but the voice the settings promise is not there.
+            if (Io.Dir.cwd().access(io, persona_path, .{})) |_| {
+                stderrPrint("[harness] facet \"{s}\": {s} is blank or still the --init template; no persona block\n", .{ fname, persona_path });
+            } else |_| {
+                stderrPrint("[harness] facet \"{s}\": no file at {s}; no persona block\n", .{ fname, persona_path });
+            }
+        }
+    }
+
+    // The long-term memory index the agent curates across runs, plus the
+    // names of the note files beside it.
+    {
+        const memory_note: ?memory.Note = memory.loadIndex(alloc, io, memory_dir, cfg.memory_max_chars) catch |err| blk: {
+            stderrPrint("zaif: cannot read the memory index in {s}: {s}\n", .{ memory_dir, @errorName(err) });
+            break :blk null;
+        };
+        defer if (memory_note) |n| memory.freeNote(alloc, n);
+        const memory_notes = memory.listNotes(alloc, io, memory_dir) catch |err| blk: {
+            stderrPrint("zaif: cannot list the memory notes in {s}: {s}\n", .{ memory_dir, @errorName(err) });
+            break :blk try alloc.alloc([]u8, 0);
+        };
+        defer memory.freeNotes(alloc, memory_notes);
+        const mem_block = try memory.renderBlock(alloc, memory_dir, memory_note, memory_notes);
+        const joined = try std.fmt.allocPrint(alloc, "{s}{s}", .{ out, mem_block });
+        alloc.free(mem_block);
+        alloc.free(out);
+        out = joined;
+    }
+
+    if (tail.len == 0) return out;
+    const finished = try std.fmt.allocPrint(alloc, "{s}{s}", .{ out, tail });
+    alloc.free(out);
+    return finished;
 }
 
 /// Run the headless agent loop or the interactive REPL. Returns the exit code.
@@ -1610,7 +1747,17 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
 
     // Config.
     var cfg = try loadSessionConfig(alloc, paths.base, paths.config, io);
+    // The session's stored facet; a --facet override applies to this run
+    // only and must not be written back by a config save.
+    const stored_facet = cfg.facet;
     if (opts.model_override) |mo| cfg.model = try alloc.dupe(u8, mo);
+    if (opts.facet_override) |fo| {
+        if (!facet.validName(fo)) {
+            stderrPrint("zaif: invalid facet name \"{s}\": use 1-32 lowercase letters, digits, '.', '_' or '-', not starting with '.'\n", .{fo});
+            return 2;
+        }
+        cfg.facet = try alloc.dupe(u8, fo);
+    }
     if (opts.workdir_override) |wo| cfg.workdir = try alloc.dupe(u8, wo);
     if (opts.max_cost_override) |mc| cfg.max_cost_usd = mc;
     if (opts.no_project) cfg.project_file = "";
@@ -1628,13 +1775,16 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         }
     }
 
-    // The long-term memory index lives in <session dir>/memory by default, or
-    // wherever memory_dir points; a facet session shares <AI root>/memory.
-    // Make it owner-only like the session itself.
-    const memory_dir = try memory.dirFor(alloc, paths.base, paths.dir, cfg);
-    defer alloc.free(memory_dir);
-    ensureDirAll(alloc, memory_dir);
-    chmodOwnerOnly(alloc, memory_dir);
+    // An explicit --facet must name a facet file that exists: a typo should
+    // fail now, not quietly run without the voice that was asked for.
+    if (opts.facet_override) |fo| {
+        const facet_path = try facet.pathFor(alloc, paths.base, cfg, fo);
+        defer alloc.free(facet_path);
+        if (Io.Dir.cwd().access(io, facet_path, .{})) |_| {} else |_| {
+            stderrPrint("zaif: no facet file at {s}\nwrite one with: zaif facet init {s}\n", .{ facet_path, fo });
+            return 1;
+        }
+    }
 
     // API key.
     const key_env_z = try alloc.dupeSentinel(u8, cfg.api_key_env, 0);
@@ -1715,8 +1865,13 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         ag.meta.model = try alloc.dupe(u8, cfg.model);
     }
 
-    // Persist config on first creation (resume keeps the stored one).
-    if (!resumed) try config.saveConfig(alloc, io, paths.config, cfg);
+    // Persist config on first creation (resume keeps the stored one). The
+    // stored facet is saved, not a --facet override: that is for this run.
+    if (!resumed) {
+        var saved = cfg;
+        saved.facet = stored_facet;
+        try config.saveConfig(alloc, io, paths.config, saved);
+    }
 
     var environ = try inheritEnviron(alloc, paths.dir, cfg.bash_env_allow);
     defer environ.deinit();
@@ -1781,69 +1936,23 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
 
     // The project's own rules ride along with the fixed prompt, looked up from
     // the workdir upwards so a task in a subdirectory still sees the conventions
-    // kept at the repository root.
+    // kept at the repository root. The prompt has three parts: the fixed rules
+    // and tools note (lead), the persona and memory blocks in between (rebuilt
+    // by /facet), and the project instructions last (tail).
     const project = if (cfg.project_file.len == 0)
         null
     else
         try loadProjectInstructions(alloc, io, cfg.workdir.?, cfg.project_file, cfg.project_max_chars);
-    // The persona document: a named facet when the config says so, else the
-    // session's persona.md or persona_file. Read once per run. A facet also
-    // moves the default memory store to <AI root>/memory (memory.dirFor).
-    const facet_name = facet.configured(cfg);
-    const persona_path = if (facet_name) |fname|
-        try facet.pathFor(alloc, paths.base, cfg, fname)
-    else
-        try persona.pathFor(alloc, paths.base, paths.dir, cfg);
-    defer alloc.free(persona_path);
-    const persona_note: ?persona.Note = persona.load(alloc, io, persona_path, cfg.persona_max_chars) catch |err| blk: {
-        stderrPrint("zaif: cannot read {s} {s}: {s}\n", .{ if (facet_name != null) "facet file" else "persona file", persona_path, @errorName(err) });
-        break :blk null;
-    };
-    defer if (persona_note) |p| alloc.free(p.text);
-    if (persona_note) |p| {
-        stderrPrint("[harness] {s}: {s} ({d} chars{s})\n", .{
-            if (facet_name != null) "facet" else "persona",
-            p.path,
-            p.chars,
-            if (p.truncated) ", truncated" else "",
-        });
-    } else if (facet_name) |fname| {
-        // A configured facet that is missing or blank is worth a note: the run
-        // still works, but the voice the settings promise is not there.
-        if (Io.Dir.cwd().access(io, persona_path, .{})) |_| {
-            stderrPrint("[harness] facet \"{s}\": {s} is blank or still the --init template; no persona block\n", .{ fname, persona_path });
-        } else |_| {
-            stderrPrint("[harness] facet \"{s}\": no file at {s}; no persona block\n", .{ fname, persona_path });
-        }
-    }
-    // The long-term memory index the agent curates across runs, plus the
-    // names of the note files beside it. Read once per run, like the persona.
-    const memory_note: ?memory.Note = memory.loadIndex(alloc, io, memory_dir, cfg.memory_max_chars) catch |err| blk: {
-        stderrPrint("zaif: cannot read the memory index in {s}: {s}\n", .{ memory_dir, @errorName(err) });
-        break :blk null;
-    };
-    defer if (memory_note) |n| memory.freeNote(alloc, n);
-    const memory_notes = memory.listNotes(alloc, io, memory_dir) catch |err| blk: {
-        stderrPrint("zaif: cannot list the memory notes in {s}: {s}\n", .{ memory_dir, @errorName(err) });
-        break :blk try alloc.alloc([]u8, 0);
-    };
-    defer memory.freeNotes(alloc, memory_notes);
-    const system_prompt = blk: {
-        var base = try renderPrompt(alloc, paths.transcript, cfg.workdir.?, tools_note);
-        if (persona_note) |p| {
-            const block = try persona.renderBlock(alloc, p);
-            base = try std.fmt.allocPrint(alloc, "{s}{s}", .{ base, block });
-        }
-        const mem_block = try memory.renderBlock(alloc, memory_dir, memory_note, memory_notes);
-        base = try std.fmt.allocPrint(alloc, "{s}{s}", .{ base, mem_block });
-        const note = project orelse break :blk base;
+    const prompt_lead = try renderPrompt(alloc, paths.transcript, cfg.workdir.?, tools_note);
+    const prompt_tail: []const u8 = if (project) |note| blk: {
         stderrPrint("[harness] project instructions: {s} ({d} chars{s})\n", .{
             note.path,
             note.chars,
             if (note.truncated) ", truncated" else "",
         });
-        break :blk try std.fmt.allocPrint(alloc, "{s}\n\n## Project instructions\n\n{s} holds the instructions this project keeps for you. Follow it together with the rules above; where the two disagree, the rules above win.\n\n---\n{s}\n", .{ base, note.path, note.text });
-    };
+        break :blk try std.fmt.allocPrint(alloc, "\n\n## Project instructions\n\n{s} holds the instructions this project keeps for you. Follow it together with the rules above; where the two disagree, the rules above win.\n\n---\n{s}\n", .{ note.path, note.text });
+    } else "";
+    const system_prompt = try composeSystemPrompt(alloc, io, paths, cfg, prompt_lead, prompt_tail);
     const model_slug = try meter.baseModel(alloc, cfg.model);
     defer alloc.free(model_slug);
 
@@ -1857,6 +1966,9 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         .ag = &ag,
         .api_key = api_key,
         .system_prompt = system_prompt,
+        .prompt_lead = prompt_lead,
+        .prompt_tail = prompt_tail,
+        .stored_facet = stored_facet,
         .escalation = escalation,
         .title_fn = opts.title_fn,
         .title_ctx = opts.title_ctx,
@@ -2150,6 +2262,63 @@ test "the pane title is handed to the host binary" {
     try std.testing.expect(std.mem.indexOf(u8, recorded, "7") != null);
 }
 
+test "a prompt rebuild picks up the facet and the shared memory store" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = ".zig-cache/zaif-facet-switch-test";
+    const session_dir = dir ++ "/session";
+    Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+
+    try Io.Dir.cwd().createDirPath(io, session_dir ++ "/memory");
+    try Io.Dir.cwd().createDirPath(io, dir ++ "/memory");
+    try Io.Dir.cwd().createDirPath(io, dir ++ "/facets");
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = session_dir ++ "/persona.md", .data = "You are a patient teacher.\n" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = session_dir ++ "/memory/index.md", .data = "- SESSION-ONLY fact\n" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = dir ++ "/memory/index.md", .data = "- SHARED-FACET fact\n" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = dir ++ "/facets/engineer.md", .data = "You are a terse engineer.\n" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = dir ++ "/facets/poet.md", .data = "You are a short-verse poet.\n" });
+
+    const paths = Paths{
+        .base = dir,
+        .dir = session_dir,
+        .transcript = session_dir ++ "/transcript.json",
+        .config = session_dir ++ "/config.json",
+        .meta = session_dir ++ "/state/meta.json",
+        .last_good = session_dir ++ "/state/transcript.last_good.json",
+        .lock = session_dir ++ "/state/lock",
+        .log_dir = session_dir ++ "/log",
+        .result = session_dir ++ "/log/result.md",
+    };
+    var cfg: Config = .{};
+
+    // No facet: the session persona and its own memory store.
+    const before = try composeSystemPrompt(gpa, io, paths, cfg, "LEAD", "TAIL");
+    defer gpa.free(before);
+    try std.testing.expect(std.mem.indexOf(u8, before, "patient teacher") != null);
+    try std.testing.expect(std.mem.indexOf(u8, before, "SESSION-ONLY fact") != null);
+    try std.testing.expect(std.mem.indexOf(u8, before, "SHARED-FACET fact") == null);
+    try std.testing.expect(std.mem.startsWith(u8, before, "LEAD"));
+    try std.testing.expect(std.mem.endsWith(u8, before, "TAIL"));
+
+    // A facet replaces the persona and moves the default memory store to
+    // <AI root>/memory; the next rebuild picks up a different facet.
+    cfg.facet = "engineer";
+    const eng = try composeSystemPrompt(gpa, io, paths, cfg, "LEAD", "TAIL");
+    defer gpa.free(eng);
+    try std.testing.expect(std.mem.indexOf(u8, eng, "terse engineer") != null);
+    try std.testing.expect(std.mem.indexOf(u8, eng, "patient teacher") == null);
+    try std.testing.expect(std.mem.indexOf(u8, eng, "SHARED-FACET fact") != null);
+    try std.testing.expect(std.mem.indexOf(u8, eng, "SESSION-ONLY fact") == null);
+    try std.testing.expect(std.mem.indexOf(u8, eng, "Directory: " ++ dir ++ "/memory") != null);
+
+    cfg.facet = "poet";
+    const poet = try composeSystemPrompt(gpa, io, paths, cfg, "LEAD", "TAIL");
+    defer gpa.free(poet);
+    try std.testing.expect(std.mem.indexOf(u8, poet, "short-verse poet") != null);
+    try std.testing.expect(std.mem.indexOf(u8, poet, "terse engineer") == null);
+    try std.testing.expect(std.mem.indexOf(u8, poet, "SHARED-FACET fact") != null);
+}
 test {
     _ = @import("changes.zig");
     _ = @import("bash_tool.zig");

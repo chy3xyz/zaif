@@ -40,7 +40,9 @@ agent-curated index of what it learned, with note files it reads on demand.
 Named persona facets (DID-style identities) cover people who work in more than
 one mode: each `<AI root>/facets/<name>.md` is its own voice, chosen by
 `facet` in the session config, while every facet shares one memory store at
-`<AI root>/memory`.
+`<AI root>/memory`. `--facet NAME` chooses a voice for one run without saving
+it, and the REPL's `/facet [NAME]` switches the session mid-conversation
+(persisted to its config; the prompt is rebuilt for the next turn).
 
 The life log (`<root>/life.log`) records what was done, for which project,
 with which outcome: one JSON line per finished task.
@@ -109,7 +111,10 @@ The agent should be able to grow its own command surface:
    invoking user, no sandbox, no confirmation), what enters the prompt and
    how far to trust it, the web gateway and the attach socket, and every
    limit with where it is enforced; `zaif capabilities [--session NAME]
-   [--json]` prints a session's effective summary. Packaging is shipped:
+   [--json]` prints a session's effective summary. A facet can also be picked
+   for one run with `--facet NAME` and switched in the REPL with `/facet
+   [NAME]`, which persists the choice and rebuilds the prompt (persona block
+   and shared memory store). Packaging is shipped:
    tagged releases build ReleaseSafe archives for macOS (arm64, x86_64) and
    Linux (x86_64, aarch64), with SHA-256 checksums, and `make dist` /
    `tools/release.sh` makes the same archive locally.

@@ -20,7 +20,8 @@ use it.
   a chat log: the transcript, `meta.json`, `result.md` and the project's
   `AGENTS.md` are memory files the model can read and curate. A persona
   instruction can be set per session; named persona facets keep distinct
-  voices while sharing one memory store.
+  voices while sharing one memory store, switchable with `--facet NAME` per
+  run or `/facet NAME` in the REPL.
 - **Self-extending CLI.** `extra_tools` advertises commands already on
   `PATH`; autocli adapters and zcli projects reach the prompt when their
   tools are installed; the `zedit` prototype shows a small command the agent
@@ -37,7 +38,7 @@ products.
 | --- | --- | --- |
 | Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal | host integration beyond zeg (panes, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
-| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `memory/index.md` and `instruction` | facet switching per run, export and import |
+| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md` and `instruction` | export and import |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge | agent-authored commands, a tool registry |
 
 ## Install
@@ -106,6 +107,7 @@ zaif --stats                             # spend across sessions
 | `zaif` | Interactive REPL (no `-p`) |
 | `zaif --session NAME` | Use a named session/persona (default `default`) |
 | `zaif --model M` / `--workdir DIR` | Per-run overrides |
+| `zaif --facet NAME` | Use that persona facet for this run only (not saved) |
 | `zaif --max-cost USD` | Stop before the next request once spent |
 | `zaif -i FILE` | Attach an image to the prompt (repeatable) |
 | `zaif --no-project` | Do not load `AGENTS.md` from the workdir |
@@ -198,7 +200,12 @@ Current mechanics:
   selected facet; `zaif facet init NAME` writes a starter file;
   `zaif facet use NAME --session NAME` writes the config and says which file
   a run will read. A missing or blank facet file adds no persona block, and
-  stderr says so.
+  stderr says so. `zaif --facet NAME` uses a facet for one run only without
+  saving it (an invalid name or a missing file is refused before the run).
+  In the REPL, `/facet` prints the current facet and `/facet NAME` switches
+  this session, persists the choice to its config and rebuilds the system
+  prompt (the persona block and the shared memory store that follows) for
+  the next turn.
 - `memory/index.md` in the session directory is the long-term memory index
   the agent curates across runs: one line per thing worth remembering next
   time. The index becomes a `## Memory index` block of the system prompt; the

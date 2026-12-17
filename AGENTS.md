@@ -25,7 +25,7 @@ explains how to change it without breaking what is already there.
 | `src/queue.zig` | the zero-token `queue` provider: request and reply files in `api_base`, no API call |
 | `src/skills.zig` | `zaif skills`: the merged skills view and the file checks |
 | `src/persona.zig` | the persona file: path resolution, loading and clipping, and `zaif persona` |
-| `src/facet.zig` | persona facets: `<root>/facets/<name>.md` name validation, path, listing, and `zaif facet list/init/use` |
+| `src/facet.zig` | persona facets: `<root>/facets/<name>.md` name validation, path, listing, and `zaif facet list/init/use`; `--facet` and REPL `/facet` switching use the same helpers |
 | `src/memory.zig` | the long-term memory index: `memory/index.md`, note listing, and `zaif memory` |
 | `src/lifelog.zig` | the life log: one JSON line per finished task in `<root>/life.log`, and `zaif log` |
 | `src/zcli.zig` | the zcli bridge: zcli on PATH and whether the workdir is a zcli project |
