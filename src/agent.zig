@@ -40,6 +40,7 @@ const interrupt = @import("interrupt.zig");
 const context = @import("context.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
+const lifelog = @import("lifelog.zig");
 
 pub const Config = config.Config;
 const getStr = config.getStr;
@@ -829,6 +830,7 @@ const Ctx = struct {
     title_fn: ?TitleFn = null,
     title_ctx: ?*anyopaque = null,
     model_slug: []const u8,
+    session_name: []const u8,
     workdir: []const u8,
     environ: *std.process.Environ.Map,
     seq: u32 = 0,
@@ -1457,11 +1459,47 @@ fn runRepl(ctx: *Ctx) !u8 {
         }
 
         try pushUserItemWithImages(ag, alloc, trimmed, &.{});
+        const meta_before = ag.meta;
         const outcome = try runTask(ctx);
+        recordLifeLog(ctx, meta_before, trimmed, outcome);
         if (outcome == .failed and interrupt.requested()) {
             stdoutWriteAll("\n[interrupted] back to the prompt; what finished is kept\n");
         }
     }
+}
+
+/// Record a finished task in the life log: one JSON line in the AI root,
+/// with the per-task delta of the session counters. Best effort: a failure is
+/// said on stderr and the task's result stands.
+fn recordLifeLog(ctx: *Ctx, before: Meta, task_text: []const u8, outcome: TaskResult) void {
+    if (!ctx.cfg.life_log) return;
+    var arena = std.heap.ArenaAllocator.init(ctx.alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var tsbuf: [32]u8 = undefined;
+    const ts = lifelog.isoTimestamp(&tsbuf, std.Io.Timestamp.now(ctx.io, .real).nanoseconds);
+    const first = lifelog.taskLine(a, task_text) catch return;
+    const path = lifelog.logPath(a, ctx.paths.base) catch return;
+    const after = ctx.ag.meta;
+    const outcome_name: []const u8 = if (outcome != .done and interrupt.requested()) "interrupted" else @tagName(outcome);
+
+    lifelog.append(a, ctx.io, path, .{
+        .ts = ts,
+        .session = ctx.session_name,
+        .workdir = ctx.workdir,
+        .outcome = outcome_name,
+        .turns = after.turn - before.turn,
+        .input_tokens = after.input_tokens - before.input_tokens,
+        .cached_tokens = after.cached_tokens - before.cached_tokens,
+        .output_tokens = after.output_tokens - before.output_tokens,
+        .cost_usd = after.cost_usd - before.cost_usd,
+        .cost_known = after.cost_known,
+        .model = ctx.cfg.model,
+        .task = first,
+    }) catch |err| {
+        stderrPrint("zaif: cannot write the life log {s}: {s}\n", .{ path, @errorName(err) });
+    };
 }
 
 /// Run the headless agent loop or the interactive REPL. Returns the exit code.
@@ -1743,6 +1781,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         .title_fn = opts.title_fn,
         .title_ctx = opts.title_ctx,
         .model_slug = model_slug,
+        .session_name = opts.session_name,
         .workdir = workdir,
         .environ = &environ,
         .seq = ag.meta.bash_calls,
@@ -1752,7 +1791,9 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
     // No -p on an existing session: interactive REPL.
     if (opts.prompt == null) return try runRepl(&ctx);
 
+    const meta_before = ag.meta;
     const outcome = try runTask(&ctx);
+    recordLifeLog(&ctx, meta_before, opts.prompt.?, outcome);
     // 130 is what a shell reports for a command stopped by Ctrl+C.
     if (outcome != .done and interrupt.requested()) return 130;
     return switch (outcome) {
@@ -2046,4 +2087,5 @@ test {
     _ = @import("skills.zig");
     _ = @import("persona.zig");
     _ = @import("memory.zig");
+    _ = @import("lifelog.zig");
 }

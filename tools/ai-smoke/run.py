@@ -31,6 +31,7 @@ testing kept regressing:
   probe      a request to an unreachable endpoint fails inside the connect budget
   persona    the session persona.md reaches the system prompt; persona_file overrides it
   memory     the memory index and its notes reach the prompt; memory_dir overrides it
+  log        the life log: one JSON line per finished task and `zaif log`
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
@@ -1684,6 +1685,57 @@ def case_memory(root):
     check("an unedited memory template is not a memory", doc3.get("has_memory") is False, str(doc3)[:200])
     return None
 
+def case_log(root):
+    """The life log: one JSON line per finished task, read by zaif log."""
+    print("log")
+    env = Env(root, "lo")
+    work = os.path.join(root, "work-lo")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "lo", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+
+    proc = env.run("Say hello to the life log.", work)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    lpath = os.path.join(env.ai, "life.log")
+    check("the run wrote the life log", os.path.exists(lpath))
+    with open(lpath) as f:
+        entries = [json.loads(line) for line in f if line.strip()]
+    # Every smoke case shares the AI directory root, so the life log already
+    # holds the earlier cases' tasks: count this session's entries.
+    mine = [e for e in entries if e.get("session") == "lo"]
+    check("one line per task", len(mine) == 1, str(len(mine)))
+    e = mine[-1]
+    check("the entry names the session, outcome and model",
+          e.get("outcome") == "done" and e.get("model") == "deepseek-chat", str(e)[:200])
+    check("the entry names the workdir and the task",
+          e.get("workdir") == work and "life log" in e.get("task", ""), str(e)[:200])
+    check("the entry has the per-task turns and tokens", e.get("turns") == 1 and e.get("input_tokens", 0) > 0, str(e)[:200])
+    check("the timestamp is UTC iso", len(e.get("ts", "")) == 20 and e.get("ts", "").endswith("Z"), str(e.get("ts")))
+
+    doc = json.loads(env.cli("log", "--json", "--session", "lo").stdout)
+    check("zaif log --json returns the entry", isinstance(doc, list) and len(doc) == 1 and doc[0].get("session") == "lo", str(doc)[:200])
+    text = env.cli("log", "--session", "lo").stdout
+    check("zaif log prints a line with the task", "Say hello to the life log." in text and "lo" in text, text[:200])
+    other = json.loads(env.cli("log", "--json", "--session", "nope").stdout)
+    check("--session filters the entries", other == [], str(other)[:100])
+
+    proc = env.run("one more task", work)
+    check("a second task exits 0", proc.returncode == 0, proc.stderr[-200:])
+    doc = json.loads(env.cli("log", "--json", "--session", "lo", "--limit", "1").stdout)
+    check("--limit 1 gives the latest entry", len(doc) == 1 and "one more task" in doc[0].get("task", ""), str(doc)[:200])
+    all_entries = json.loads(env.cli("log", "--json", "--session", "lo").stdout)
+    check("two runs make two lines", len(all_entries) == 2, str(len(all_entries)))
+
+    with open(lpath) as f:
+        before_off = len([line for line in f if line.strip()])
+    env.config(life_log=False)
+    proc = env.run("no log please", work)
+    check("a run with life_log false exits 0", proc.returncode == 0, proc.stderr[-200:])
+    with open(lpath) as f:
+        after = [line for line in f if line.strip()]
+    check("life_log false adds no line", len(after) == before_off, str(len(after)))
+    return None
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -1720,6 +1772,7 @@ CASES = {
     "probe": case_probe,
     "persona": case_persona,
     "memory": case_memory,
+    "log": case_log,
 }
 
 

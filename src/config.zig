@@ -71,6 +71,9 @@ pub const Config = struct {
     memory_dir: ?[]const u8 = null,
     /// How many chars of the memory index reach the system prompt (0 = all).
     memory_max_chars: usize = 4000,
+    /// Write one JSON line per finished task to <AI root>/life.log: what was
+    /// done, for which project, with which outcome. `zaif log` reads it.
+    life_log: bool = true,
     /// How many tokens the model's window holds, for the headroom estimate
     /// (0 = guess from the model name, unknown models stay quiet).
     context_window: usize = 0,

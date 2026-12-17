@@ -52,6 +52,7 @@ zaif persona [--json] [--session NAME]
 zaif persona --init [--session NAME]
 zaif memory [--json] [--session NAME]
 zaif memory --init [--session NAME]
+zaif log [--json] [--limit N] [--session NAME]
 zaif --rm NAME
 ```
 
@@ -157,6 +158,12 @@ struggling hears about the tool and a run that is going well never does.
   not a memory). `memory_dir` shares one store between sessions (relative to
   the AI directory root); `memory_max_chars` (default 4000) clips a long index.
   A run creates the memory directory owner-only.
+- `life.log` in the AI directory root is the life log: one JSON line per
+  finished task, with its UTC time, session, workdir, outcome (done, failed,
+  max_turns, interrupted), the task's first line, the per-task turn/token/cost
+  delta and the model. `zaif log [--limit N] [--session NAME]` prints the last
+  entries (default 20, 0 = all; `--json` gives the objects); `"life_log":
+  false` stops recording. The file is owner-only and appended under a lock.
 - `instruction` in `config.json` is a one-line prompt override and still
   works; `persona.md` is the document for values and tone.
 - `AGENTS.md` is looked up from the workdir upwards (`project_file`); it is
@@ -234,6 +241,7 @@ directory (see above), field by field.
 | `persona_max_chars` | `4000` | How much of the persona file goes into the prompt (0 = all of it) |
 | `memory_dir` | session `memory/` | Long-term memory store: `index.md` plus note files; relative paths resolve from the AI directory root |
 | `memory_max_chars` | `4000` | How much of the memory index goes into the prompt (0 = all of it) |
+| `life_log` | `true` | Write one JSON line per finished task to `<AI root>/life.log`; `zaif log` reads it |
 
 Secret-looking variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
 `*_PASSWD`, `*_CREDENTIALS`) are stripped from the bash tool's environment, so

@@ -9,6 +9,7 @@ const web = @import("web/cli.zig");
 const skills = @import("skills.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
+const lifelog = @import("lifelog.zig");
 
 const version = "0.3.2";
 
@@ -27,6 +28,8 @@ const Args = struct {
     skills_check: bool = false,
     persona: bool = false,
     memory: bool = false,
+    log: bool = false,
+    log_limit: ?u32 = null,
     init: bool = false,
     json: bool = false,
     help: bool = false,
@@ -49,7 +52,7 @@ const Args = struct {
     web_terminal_cmd: ?[]const u8 = null,
 };
 
-pub const ParseError = error{ UnknownOption, MissingValue, BadPort, BadCost, BadConnections, OutOfMemory };
+pub const ParseError = error{ UnknownOption, MissingValue, BadPort, BadCost, BadConnections, BadLimit, OutOfMemory };
 
 /// What the parser was looking at when it gave up, for the CLI message.
 pub const ParseFailure = struct {
@@ -114,6 +117,11 @@ pub fn parseArgs(
             args.persona = true;
         } else if (std.mem.eql(u8, arg, "memory")) {
             args.memory = true;
+        } else if (std.mem.eql(u8, arg, "log")) {
+            args.log = true;
+        } else if (std.mem.eql(u8, arg, "--limit")) {
+            const v = try optionValue(argv, &i, "--limit", failure);
+            args.log_limit = std.fmt.parseInt(u32, v, 10) catch return error.BadLimit;
         } else if (std.mem.eql(u8, arg, "--init")) {
             args.init = true;
         } else if (std.mem.eql(u8, arg, "--json")) {
@@ -173,6 +181,7 @@ fn printParseFailure(err: ParseError, failure: ParseFailure) void {
         error.BadPort => std.debug.print("zaif: --port needs a number from 1 to 65535 (got '{s}')\n", .{failure.value}),
         error.BadCost => std.debug.print("zaif: --max-cost needs a number in USD (got '{s}')\n", .{failure.value}),
         error.BadConnections => std.debug.print("zaif: --max-connections needs a number (got '{s}')\n", .{failure.value}),
+        error.BadLimit => std.debug.print("zaif: --limit needs a number (got '{s}')\n", .{failure.value}),
         error.OutOfMemory => std.debug.print("zaif: out of memory\n", .{}),
     }
 }
@@ -250,6 +259,18 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .init = args.init,
         }) catch |err| {
             std.debug.print("zaif persona: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
+    if (args.log) {
+        const code = lifelog.run(alloc, io, .{
+            .session = if (args.session_explicit) args.session else null,
+            .json = args.json,
+            .limit = args.log_limit,
+        }) catch |err| {
+            std.debug.print("zaif log: {s}\n", .{@errorName(err)});
             std.process.exit(1);
         };
         std.process.exit(code);
@@ -356,6 +377,8 @@ fn printHelp() void {
         \\                               show the long-term memory index a run would read
         \\  zaif memory --init [--session NAME]
         \\                               write a starter memory index for that session
+        \\  zaif log [--json] [--limit N] [--session NAME]
+        \\                               the life log: one line per finished task
         \\  zaif --rm NAME               delete a session
         \\  zaif web --status            browser gateway and per session access
         \\

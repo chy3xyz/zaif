@@ -79,6 +79,7 @@ zaif --stats                             # spend across sessions
 | `zaif persona --init [--session NAME]` | Write a starter `persona.md` for that session |
 | `zaif memory [--json] [--session NAME]` | The long-term memory index a run would read, and its notes |
 | `zaif memory --init [--session NAME]` | Write a starter `memory/index.md` for that session |
+| `zaif log [--json] [--limit N] [--session NAME]` | The life log: one line per finished task |
 | `zaif --rm NAME` | Delete a session |
 | `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
 | `zaif web --status` | Gateway address, per-session channel, attached browsers |
@@ -135,6 +136,10 @@ Current mechanics:
   points to one. `zaif memory [--session NAME] [--json]` shows the index and
   the notes. `memory_dir` shares one store between sessions (relative to the
   AI directory root); `memory_max_chars` (default 4000) clips a long index.
+- `life.log` in the AI directory root is the life log: one JSON line per
+  finished task — time, session, workdir, outcome, the task's first line, the
+  per-task turn/token/cost delta and the model. `zaif log [--limit N]
+  [--session NAME]` prints it; `"life_log": false` stops recording.
 - `instruction` in `config.json` is a one-line prompt override and still works.
 - `AGENTS.md` (project file) is loaded from the workdir upwards and can carry
   project-level identity and rules.
@@ -184,6 +189,7 @@ A session's `config.json` (all keys optional):
   "persona_max_chars": 4000,
   "memory_dir": null,
   "memory_max_chars": 4000,
+  "life_log": true,
   "repeat_guard": 5,
   "compact_over_tokens": 0,
   "compact_at_window_fraction": 0,
@@ -232,6 +238,7 @@ session:
 <root>/<session>/state/          compaction state, locks, trimmed copies
 <root>/<session>/result.md       per-run result and changed-file summary
 <root>/config.json               shared config inherited by new sessions
+<root>/life.log                  the life log: one JSON line per finished task
 `@
 
 Files are created owner-only (`0600`, directories `0700`). A session lock

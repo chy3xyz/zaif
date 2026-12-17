@@ -26,6 +26,7 @@ explains how to change it without breaking what is already there.
 | `src/skills.zig` | `zaif skills`: the merged skills view and the file checks |
 | `src/persona.zig` | the persona file: path resolution, loading and clipping, and `zaif persona` |
 | `src/memory.zig` | the long-term memory index: `memory/index.md`, note listing, and `zaif memory` |
+| `src/lifelog.zig` | the life log: one JSON line per finished task in `<root>/life.log`, and `zaif log` |
 | `src/prompt.zig` | system prompt assembly, tool advertising, the skills paragraphs (`skills_dir`, `project_skills_dir`) |
 | `src/main.zig` | the CLI: argument parsing and the `zaif web` entry point |
 | `src/web/` | the browser gateway: HTTP, WebSocket, tokens, the page and xterm.js, the shared PTY |
