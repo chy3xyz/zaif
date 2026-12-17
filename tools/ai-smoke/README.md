@@ -37,6 +37,7 @@ Two layers, both run against the real `zaif` binary:
 | facet | a named facet replaces `persona.md` in the prompt and shares `<ai>/memory`; `zaif facet list --json`, `init`, `use` |
 | log | the life log gets one JSON line per finished task; `zaif log [--json] [--limit] [--session]`; `life_log: false` stops it |
 | migrate | an old-style session gains `version: 1` in transcript and meta, a backup and a matching transcript sha; `--dry-run` and `--check` write nothing, the session still lists and runs |
+| export | a session archive round-trips into a new AI directory, `--list` sees it and a run continues; collision/--force, `--session` rename, `--all`, and traversal rejection |
 | attach | a running REPL serves an owner-only socket; a second CLI attaches while the lock is held, sees the reply, sends a task; Ctrl+D detaches and the socket goes away on exit |
 | capabilities | `zaif capabilities`: the effective summary in text and `--json` (sandbox none, workdir, limits, env filter, web channel, attach socket) |
 | release | `tools/release.sh` packages the named target with the binary and the three docs, passes ReleaseSafe/target/version to zig, and writes a matching `.sha256` |

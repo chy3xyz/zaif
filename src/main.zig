@@ -14,6 +14,7 @@ const facet = @import("facet.zig");
 const attach = @import("attach.zig");
 const capabilities = @import("capabilities.zig");
 const migrate = @import("migrate.zig");
+const export_mod = @import("export.zig");
 
 const version = std.mem.trim(u8, @embedFile("VERSION"), " \r\n");
 
@@ -41,6 +42,12 @@ const Args = struct {
     migrate: bool = false,
     migrate_dry_run: bool = false,
     migrate_check: bool = false,
+    export_cmd: bool = false,
+    export_all: bool = false,
+    export_output: ?[]const u8 = null,
+    import_cmd: bool = false,
+    import_file: ?[]const u8 = null,
+    force: bool = false,
     log_limit: ?u32 = null,
     init: bool = false,
     json: bool = false,
@@ -148,6 +155,18 @@ pub fn parseArgs(
             args.capabilities = true;
         } else if (std.mem.eql(u8, arg, "migrate")) {
             args.migrate = true;
+        } else if (std.mem.eql(u8, arg, "export")) {
+            args.export_cmd = true;
+        } else if (std.mem.eql(u8, arg, "import")) {
+            args.import_cmd = true;
+        } else if (std.mem.eql(u8, arg, "--all")) {
+            args.export_all = true;
+        } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
+            args.export_output = try optionValue(argv, &i, "--output", failure);
+        } else if (std.mem.eql(u8, arg, "--force")) {
+            args.force = true;
+        } else if (args.import_cmd and args.import_file == null and arg.len > 0 and arg[0] != '-') {
+            args.import_file = arg;
         } else if (std.mem.eql(u8, arg, "--dry-run")) {
             args.migrate_dry_run = true;
         } else if (std.mem.eql(u8, arg, "--limit")) {
@@ -302,6 +321,37 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .check_only = args.migrate_check,
         }) catch |err| {
             std.debug.print("zaif migrate: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
+    if (args.export_cmd) {
+        const code = export_mod.runExport(alloc, io, .{
+            .session = if (args.session_explicit) args.session else null,
+            .all = args.export_all,
+            .output = args.export_output,
+            .json = args.json,
+            .zaif_version = version,
+        }) catch |err| {
+            std.debug.print("zaif export: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
+    if (args.import_cmd) {
+        const file = args.import_file orelse {
+            std.debug.print("zaif import: needs an archive file (zaif import FILE [--session NAME] [--force])\n", .{});
+            std.process.exit(2);
+        };
+        const code = export_mod.runImport(alloc, io, .{
+            .file = file,
+            .rename = if (args.session_explicit) args.session else null,
+            .force = args.force,
+            .json = args.json,
+        }) catch |err| {
+            std.debug.print("zaif import: {s}\n", .{@errorName(err)});
             std.process.exit(1);
         };
         std.process.exit(code);
@@ -463,6 +513,10 @@ fn printHelp() void {
         \\  zaif attach --session NAME   attach another terminal to a running REPL
         \\  zaif migrate [--session NAME] [--dry-run] [--check]
         \\                               upgrade session files to the current format
+        \\  zaif export [--session NAME] [--all] [-o FILE] [--json]
+        \\                               write a session (or all sessions) to a tar.gz archive
+        \\  zaif import FILE [--session NAME] [--force] [--json]
+        \\                               restore a session archive into this AI directory
         \\  zaif web --status            browser gateway and per session access
         \\  zaif capabilities [--session NAME] [--json]
         \\                               the effective capability summary of a session
@@ -476,6 +530,14 @@ fn printHelp() void {
         \\      --session NAME     only this session (default: every session)
         \\      --dry-run          show what would change; write nothing
         \\      --check            exit 1 if any session needs migration
+        \\
+        \\EXPORT / IMPORT:
+        \\      --all              export: every session in one archive
+        \\  -o, --output FILE      export: archive to write (default: zaif-<session>.tar.gz,
+        \\                          or zaif-all.tar.gz with --all)
+        \\      --session NAME     export: the session; import: rename a single-session archive
+        \\      --force            import: replace an existing session (refused while busy)
+        \\  --json                 print what was exported or imported as JSON
         \\
         \\WEB (zaif web):
         \\      --serve            run the browser gateway (foreground)
@@ -787,4 +849,38 @@ test "zaif main parses migrate flags" {
     defer check.images.deinit(alloc);
     try std.testing.expect(check.skills);
     try std.testing.expect(check.skills_check);
+}
+
+test "zaif main parses export and import" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+
+    var exp = try parseArgs(alloc, &.{ "export", "--session", "dev", "-o", "dev.tar.gz", "--json" }, &failure);
+    defer exp.images.deinit(alloc);
+    try std.testing.expect(exp.export_cmd);
+    try std.testing.expect(!exp.import_cmd);
+    try std.testing.expect(exp.session_explicit);
+    try std.testing.expectEqualStrings("dev", exp.session);
+    try std.testing.expectEqualStrings("dev.tar.gz", exp.export_output.?);
+    try std.testing.expect(exp.json);
+    try std.testing.expect(exp.prompt == null);
+
+    var all = try parseArgs(alloc, &.{ "export", "--all" }, &failure);
+    defer all.images.deinit(alloc);
+    try std.testing.expect(all.export_cmd);
+    try std.testing.expect(all.export_all);
+    try std.testing.expect(!all.session_explicit);
+
+    var imp = try parseArgs(alloc, &.{ "import", "backup.tar.gz", "--session", "restored", "--force" }, &failure);
+    defer imp.images.deinit(alloc);
+    try std.testing.expect(imp.import_cmd);
+    try std.testing.expectEqualStrings("backup.tar.gz", imp.import_file.?);
+    try std.testing.expectEqualStrings("restored", imp.session);
+    try std.testing.expect(imp.session_explicit);
+    try std.testing.expect(imp.force);
+
+    var bare = try parseArgs(alloc, &.{"import"}, &failure);
+    defer bare.images.deinit(alloc);
+    try std.testing.expect(bare.import_cmd);
+    try std.testing.expect(bare.import_file == null);
 }

@@ -84,6 +84,8 @@ zaif --rm NAME
 zaif attach --session NAME
 zaif capabilities [--json] [--session NAME]
 zaif migrate [--session NAME] [--dry-run] [--check]
+zaif export [--session NAME] [--all] [-o FILE] [--json]
+zaif import FILE [--session NAME] [--force] [--json]
 ```
 
 | Flag | Meaning |
@@ -101,6 +103,8 @@ zaif migrate [--session NAME] [--dry-run] [--check]
 | `attach --session NAME` | Attach another terminal to the running REPL (see below) |
 | `--stats` | Spend and token totals across every session in the AI directory |
 | `migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (see below) |
+| `export [--session NAME] [--all] [-o FILE]` | Write a session (or all sessions) to a tar.gz archive (see below) |
+| `import FILE [--session NAME] [--force]` | Restore an export archive; rename its one session or replace an existing one |
 
 With `-p` the agent runs to completion and exits. Without it the REPL starts:
 type a task per line; REPL commands:
@@ -194,6 +198,34 @@ result carries a one-line harness note pointing at the
 exact-replace command (only when one is installed), so a model that is already
 struggling hears about the tool and a run that is going well never does.
 `"escalate": false` turns that off.
+
+### Export and import
+
+`zaif export --session NAME -o FILE` writes one session to a tar.gz archive
+(default `zaif-NAME.tar.gz`); `zaif export --all -o FILE` puts every session
+under the AI root in one archive (default `zaif-all.tar.gz`). The tar.gz
+starts with `manifest.json` — `kind: "zaif-session-export"`, `format: 1`,
+`zaif_version`, `created_at` (Unix seconds) and the `sessions` array — and
+then carries each session's durable files under `sessions/<name>/...`:
+`config.json`, `transcript.json`, `state/meta.json`, `persona.md`, `memory/`,
+`log/result.md` and anything else beside them. Files that only matter on
+the machine that ran the session do not travel: `state/session.lock`,
+`attach.sock`, `state/transcript.last_good.json`, `state/trim-*.json`,
+`state/pre-migrate-*.bak` and `*.tmp`. Symlinks are not followed.
+
+`zaif import FILE` restores the archive into the current AI directory
+(`ZAIF_AI_DIR` or `<cache>/zaif/ai`). Session names come from the manifest;
+`--session NAME` renames the only session in the archive. An existing
+session is refused (exit 1) unless `--force` is given, and a session a
+running agent holds the lock on is refused even with `--force`. A manifest
+`format` newer than this build is refused. Every archive path is checked
+(no absolute path, no `..`, no empty or dot component, no backslash, no
+links or special files) and the entry count and sizes are bounded. The
+restored tree is staged in a temporary directory under the AI root and
+renamed into place only after it validates, with files 0600 and
+directories 0700. The imported session lists and continues like any other.
+`export --json` prints `{file, format, sessions, files, bytes}` and
+`import --json` prints `{sessions, files, bytes}`.
 
 ## Attach to a running REPL
 

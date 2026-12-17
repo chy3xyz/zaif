@@ -37,7 +37,7 @@ products.
 | --- | --- | --- |
 | Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal | host integration beyond zeg (panes, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
-| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `memory/index.md` and `instruction` | facet switching per run, export and import |
+| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `memory/index.md`, `instruction`, `zaif export` / `zaif import` session archives | facet switching per run |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge | agent-authored commands, a tool registry |
 
 ## Install
@@ -123,6 +123,8 @@ zaif --stats                             # spend across sessions
 | `zaif attach --session NAME` | Attach another terminal to a running REPL (same output and input) |
 | `zaif capabilities [--session NAME] [--json]` | The effective capability summary of a session: workdir, limits, env filter, web channel, attach socket (sandbox: none) |
 | `zaif migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (version 1), with backups |
+| `zaif export [--session NAME] [--all] [-o FILE] [--json]` | Write a session (or all sessions) to a tar.gz archive |
+| `zaif import FILE [--session NAME] [--force] [--json]` | Restore a session archive into the AI directory |
 | `zaif --rm NAME` | Delete a session |
 | `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
 | `zaif web --status` | Gateway address, per-session channel, attached browsers |
@@ -143,6 +145,30 @@ The connection is a local Unix-domain socket in the session directory,
 `<session>/attach.sock` (owner-only, created by the REPL and removed when it
 exits; not created by a one-shot `-p` run). The session lock is unchanged and
 never taken by attach.
+
+## Export and import
+
+Move a session to another machine with a tar.gz archive:
+
+```sh
+zaif export --session work -o work.tar.gz   # default: zaif-work.tar.gz
+zaif export --all -o all.tar.gz             # one archive holding every session
+zaif import work.tar.gz                     # restore into this AI directory
+zaif import work.tar.gz --session copy      # rename the archive's one session
+zaif import work.tar.gz --force             # replace an existing session
+```
+
+The archive starts with `manifest.json` (kind, format version 1, zaif
+version, creation time and the session names) and holds each session's
+durable files under `sessions/<name>/...`: config, transcript, meta, log,
+persona, memory and the rest of the session directory. Runtime-only files
+are left behind: the session lock, `attach.sock`, `state/transcript.last_good.json`,
+`state/trim-*.json`, migration backups and `*.tmp`. Import validates every
+path and session name (no absolute path, no `..`, no links) and the
+manifest format, refuses an existing session unless `--force` is given (and
+a session a running agent holds the lock on even then), writes files 0600
+in 0700 directories, and stages the tree in a temporary directory before
+moving it into place. `--json` prints what was exported or imported.
 
 ## Browser terminal
 

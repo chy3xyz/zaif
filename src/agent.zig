@@ -2173,4 +2173,5 @@ test {
     _ = @import("attach.zig");
     _ = @import("capabilities.zig");
     _ = @import("migrate.zig");
+    _ = @import("export.zig");
 }

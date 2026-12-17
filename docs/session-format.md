@@ -41,6 +41,11 @@ is internal. The transcript snapshots (`transcript.last_good.json` and
 `trim-<N>.json`) keep the transcript shape and may still be at an older
 version, which readers accept.
 
+`zaif export` carries the durable files of this layout and leaves the runtime
+state behind (`attach.sock`, `state/session.lock`, the transcript snapshots
+and migration backups, `*.tmp`); `zaif import` restores them (see
+[guide.md](guide.md#export-and-import)).
+
 Files are owner-only: modes `0600` for files and `0700` for directories.
 
 ## transcript.json

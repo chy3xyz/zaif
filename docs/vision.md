@@ -113,3 +113,7 @@ The agent should be able to grow its own command surface:
    tagged releases build ReleaseSafe archives for macOS (arm64, x86_64) and
    Linux (x86_64, aarch64), with SHA-256 checksums, and `make dist` /
    `tools/release.sh` makes the same archive locally.
+6. **1.1 (in progress)** — portable sessions: `zaif export` writes one
+   tar.gz of a session (or of every session with `--all`) with a manifest,
+   and `zaif import` restores it on another machine under the same name or
+   a new one, without the machine-local locks, sockets and backups.
