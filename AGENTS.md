@@ -35,7 +35,7 @@ explains how to change it without breaking what is already there.
 | `src/session.zig` | the session format: path layout, transcript and meta load/save, format version checks |
 | `src/migrate.zig` | `zaif migrate`: upgrades session JSON to the current format, with backups, `--dry-run` and `--check` |
 | `src/export.zig` | `zaif export` / `zaif import`: the tar.gz session archive, manifest, validation and restore |
-| `src/prompt.zig` | system prompt assembly, tool advertising, the skills paragraphs (`skills_dir`, `project_skills_dir`), the zcli note |
+| `src/prompt.zig` | system prompt assembly, tool advertising and usage hints, project command priming (`Makefile` targets, `package.json` scripts), the skills paragraphs (`skills_dir`, `project_skills_dir`), the zcli note |
 | `src/main.zig` | the CLI: argument parsing and the `zaif web` entry point |
 | `src/web/` | the browser gateway: HTTP, WebSocket, tokens, the page and xterm.js, the shared PTY |
 | `tools/ai-smoke/` | the offline smoke suite (`run.py`) and the fake provider |

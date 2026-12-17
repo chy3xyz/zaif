@@ -40,7 +40,7 @@ the agent may do.
 | Pillar | Now | Next |
 | --- | --- | --- |
 | Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal | host integration beyond zeg (panes, mobile web) |
-| FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
+| FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images, `temperature`/`max_tokens`/`extra_headers`, usage hints and project commands in the prompt | more provider options, richer tool priming |
 | Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md`, `instruction`, `zaif export` / `zaif import` session archives | memory search, richer recall |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry | safer capability boundaries |
 
@@ -258,6 +258,13 @@ Current mechanics:
 - `extra_tools` lists commands to advertise to the model when they are on
   `PATH`, so the agent can use tools you install without a zaif release.
 - `tool_profile` controls how aggressively tools are described.
+- **Tool priming.** When a well known command is on `PATH` the prompt also
+  carries a one-line usage hint (`rg PATTERN .`, `fd NAME .`, `jq 'EXPR' FILE`,
+  `git status`/`git diff`, `python3 - <<'PY'`, `curl -fsSL URL`). The workdir's
+  own commands are named too: up to 12 `make <target>` entries from a
+  `Makefile` and `npm run <script>` entries from `package.json`. The hints are
+  built once per run and stay in the cached prefix; `tool_profile: "off"`
+  hides them with the list.
 - `tools/ai-tools/zedit.py` is a prototype companion command (exact text
   replacement without dumping whole files through the model) that the agent
   can call like any other command.
@@ -313,6 +320,9 @@ A session's `config.json` (all keys optional):
   "provider": "openai-chat",
   "api_base": "https://api.openai.com/v1",
   "api_key_env": "OPENAI_API_KEY",
+  "temperature": null,
+  "max_tokens": null,
+  "extra_headers": [],
   "workdir": null,
   "bash_timeout_s": 120,
   "max_turns": 1000,
@@ -341,6 +351,13 @@ The shared `<root>/config.json` is inherited by sessions that do not override
 it. Unknown keys are ignored; out-of-range integers are dropped with a warning.
 [docs/guide.md](docs/guide.md) is the full reference: transcript format,
 budgets, compaction, loop guard, images, providers and the meter.
+
+`temperature` (0..2) and `max_tokens` are sent only when set, so without them
+the provider's own default applies (the Anthropic client keeps its 16000).
+`extra_headers` is a list of `"Name: value"` request headers for a gateway or
+custom auth; a configured header of the same name replaces the default, so a
+custom `Authorization` or `x-api-key` is not sent twice. The defaults are
+`temperature: null`, `max_tokens: null` and `extra_headers: []`.
 
 - **`provider: "queue"`** turns every model call into a file in a directory:
   `api_base` holds `<id>.request.json` (the transcript, system prompt and bash
@@ -414,7 +431,9 @@ not trust, and use a container or a separate account for untrusted work.
   sessions, SSE, providers).
 - `make smoke`: `tools/ai-smoke/run.py` drives the real binary against a
   scripted fake provider: tool round-trips, transcript, result.md, images,
-  Anthropic wire shape, budgets, locks, compaction and permissions.
+  Anthropic wire shape, budgets, locks, compaction and permissions, provider
+  options (`temperature`, `max_tokens`, `extra_headers` on both providers) and
+  tool priming (usage hints, Makefile targets and package.json scripts).
 - `make scenarios`: `tools/scenarios/run.py` tells short stories across the
   1.0 features: a first day, two facets over one memory store, migrating an
   old session, attaching a second terminal, `zaif capabilities` and the

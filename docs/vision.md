@@ -29,6 +29,13 @@ curate; every turn shows context size, tokens and cost; budgets stop a run
 before it spends more than you allowed. This is deliberately small: a person
 agent should be legible, not a swarm of hidden tools.
 
+The request is tunable: `temperature`, `max_tokens` and `extra_headers` in
+the config reach both the OpenAI chat and Anthropic Messages bodies and are
+omitted when unset. Tool priming goes further: one-line usage hints for the
+built-in commands that are really on `PATH`, and the commands the workdir
+already names (`make` targets from a Makefile, `npm run` scripts from
+`package.json`), built once per run so the cached prefix stays stable.
+
 ### 3. Digital life and persona memory
 
 A session is an identity. The transcript, `meta.json`, `result.md` and the
@@ -129,3 +136,7 @@ The agent should be able to grow its own command surface:
    tar.gz of a session (or of every session with `--all`) with a manifest,
    and `zaif import` restores it on another machine under the same name or
    a new one, without the machine-local locks, sockets and backups.
+7. **1.2 (shipped)** — FreeHand loop options and priming: `temperature`,
+   `max_tokens` and `extra_headers` reach both provider request bodies; the
+   prompt carries one-line usage hints for installed built-ins and up to 12
+   Makefile targets / package.json scripts from the workdir.

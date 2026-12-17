@@ -26,6 +26,15 @@ pub const Config = struct {
     provider: []const u8 = "openai-chat",
     api_base: []const u8 = "https://api.openai.com/v1",
     api_key_env: []const u8 = "OPENAI_API_KEY",
+    /// Sampling temperature, 0..2. Null omits the field so the provider's own
+    /// default applies.
+    temperature: ?f64 = null,
+    /// Response token budget. Null omits it for OpenAI chat; Anthropic keeps
+    /// its own default of 16000.
+    max_tokens: ?u32 = null,
+    /// Extra request headers as "Name: value" strings, for gateways or custom
+    /// auth. Empty sends only the provider's defaults.
+    extra_headers: []const []const u8 = &.{},
     bash_timeout_s: u32 = 120,
     tool_output_max_chars: usize = 40_000,
     max_turns: u32 = 1000,
@@ -155,6 +164,15 @@ fn intInRange(name: []const u8, n: i64) bool {
     if (std.mem.eql(u8, name, "bash_timeout_s")) return n > 0 and n <= 86400;
     if (std.mem.eql(u8, name, "max_turns")) return n > 0;
     if (std.mem.eql(u8, name, "tool_output_max_chars")) return n > 0;
+    if (std.mem.eql(u8, name, "max_tokens")) return n > 0;
+    return true;
+}
+
+/// Field-specific limits for float options. NaN and infinities are never a
+/// usable setting, and temperature has a provider-defined range.
+fn floatInRange(name: []const u8, f: f64) bool {
+    if (!std.math.isFinite(f)) return false;
+    if (std.mem.eql(u8, name, "temperature")) return f >= 0 and f <= 2;
     return true;
 }
 
@@ -204,6 +222,19 @@ pub fn applyConfigObject(alloc: std.mem.Allocator, obj: std.json.ObjectMap, cfg:
                         }
                         if (ok) @field(cfg, name) = nums;
                     }
+                } else if (@typeInfo(child) == .int) {
+                    if (value == .integer and intInRange(name, value.integer)) {
+                        if (std.math.cast(child, value.integer)) |n| @field(cfg, name) = n;
+                    }
+                } else if (@typeInfo(child) == .float) {
+                    const f: ?f64 = switch (value) {
+                        .float => |v| v,
+                        .integer => |v| @floatFromInt(v),
+                        else => null,
+                    };
+                    if (f) |v| {
+                        if (floatInRange(name, v)) @field(cfg, name) = v;
+                    }
                 }
             } else if (@typeInfo(T) == .int) {
                 if (value == .integer and intInRange(name, value.integer)) {
@@ -212,8 +243,11 @@ pub fn applyConfigObject(alloc: std.mem.Allocator, obj: std.json.ObjectMap, cfg:
                     if (std.math.cast(T, value.integer)) |n| @field(cfg, name) = n;
                 }
             } else if (@typeInfo(T) == .float) {
-                if (value == .float) @field(cfg, name) = value.float;
-                if (value == .integer) @field(cfg, name) = @floatFromInt(value.integer);
+                if (value == .float and floatInRange(name, value.float)) @field(cfg, name) = value.float;
+                if (value == .integer) {
+                    const f: f64 = @floatFromInt(value.integer);
+                    if (floatInRange(name, f)) @field(cfg, name) = f;
+                }
             } else if (@typeInfo(T) == .bool) {
                 if (value == .bool) @field(cfg, name) = value.bool;
             }
@@ -294,16 +328,24 @@ pub fn toJson(alloc: std.mem.Allocator, cfg: Config) ![]u8 {
             }
         } else if (@typeInfo(T) == .optional) {
             const child = @typeInfo(T).optional.child;
-            if (@typeInfo(child) == .array) {
+            if (value == null) {
+                // Null means unset; keep it null on disk rather than turning
+                // an absent option into "" or 0.
+                try om.put(a, name, .null);
+            } else if (@typeInfo(child) == .array) {
                 if (value) |nums| {
                     var arr = std.json.Array.init(a);
                     for (nums) |n| try arr.append(.{ .float = n });
                     try om.put(a, name, .{ .array = arr });
-                } else {
-                    try om.put(a, name, .null);
                 }
+            } else if (@typeInfo(child) == .int) {
+                try om.put(a, name, .{ .integer = @intCast(value.?) });
+            } else if (@typeInfo(child) == .float) {
+                try om.put(a, name, .{ .float = value.? });
+            } else if (@typeInfo(child) == .bool) {
+                try om.put(a, name, .{ .bool = value.? });
             } else {
-                try om.put(a, name, .{ .string = value orelse "" });
+                try om.put(a, name, .{ .string = value.? });
             }
         } else if (@typeInfo(T) == .int) {
             try om.put(a, name, .{ .integer = @intCast(value) });
@@ -456,4 +498,63 @@ test "an integer outside the field range is ignored instead of trapping" {
     try applyConfigObject(a, parsed.object, &cfg);
     try std.testing.expectEqual(@as(u32, 5), cfg.repeat_guard);
     try std.testing.expectEqual(@as(u32, 5), cfg.max_turns);
+}
+
+test "provider options parse, are validated and round-trip" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const raw =
+        \\{"temperature":0.25,"max_tokens":2048,"extra_headers":["X-Trace: abc","Authorization: Bearer t"]}
+    ;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    var cfg: Config = .{};
+    try applyConfigObject(a, parsed.object, &cfg);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.25), cfg.temperature.?, 1e-9);
+    try std.testing.expectEqual(@as(u32, 2048), cfg.max_tokens.?);
+    try std.testing.expectEqual(@as(usize, 2), cfg.extra_headers.len);
+    try std.testing.expectEqualStrings("X-Trace: abc", cfg.extra_headers[0]);
+    try std.testing.expectEqualStrings("Authorization: Bearer t", cfg.extra_headers[1]);
+
+    // A whole-number temperature is still a float; outside 0..2 it is dropped.
+    const whole = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"temperature\":1}", .{});
+    var cfg_whole: Config = .{};
+    try applyConfigObject(a, whole.object, &cfg_whole);
+    try std.testing.expectEqual(@as(f64, 1), cfg_whole.temperature.?);
+
+    const bad = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"temperature\":3,\"max_tokens\":0}", .{});
+    var cfg_bad: Config = .{};
+    try applyConfigObject(a, bad.object, &cfg_bad);
+    try std.testing.expect(cfg_bad.temperature == null);
+    try std.testing.expect(cfg_bad.max_tokens == null);
+
+    const negative = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"temperature\":-0.1}", .{});
+    var cfg_negative: Config = .{};
+    try applyConfigObject(a, negative.object, &cfg_negative);
+    try std.testing.expect(cfg_negative.temperature == null);
+
+    // A hand-edited max_tokens beyond u32 is ignored instead of trapping.
+    const huge = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"max_tokens\":5000000000}", .{});
+    var cfg_huge: Config = .{};
+    try applyConfigObject(a, huge.object, &cfg_huge);
+    try std.testing.expect(cfg_huge.max_tokens == null);
+
+    // All of them survive serialisation and a second parse.
+    const text = try toJson(a, cfg);
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+    try std.testing.expect(doc.object.get("temperature") != null);
+    var back: Config = .{};
+    try applyConfigObject(a, doc.object, &back);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.25), back.temperature.?, 1e-9);
+    try std.testing.expectEqual(@as(u32, 2048), back.max_tokens.?);
+    try std.testing.expectEqual(@as(usize, 2), back.extra_headers.len);
+    try std.testing.expectEqualStrings("Authorization: Bearer t", back.extra_headers[1]);
+
+    // Unset optional fields are written as JSON null, not as an empty string.
+    const defaults_text = try toJson(a, .{});
+    const defaults_doc = try std.json.parseFromSliceLeaky(std.json.Value, a, defaults_text, .{});
+    try std.testing.expect(defaults_doc.object.get("temperature").? == .null);
+    try std.testing.expect(defaults_doc.object.get("max_tokens").? == .null);
+    try std.testing.expect(defaults_doc.object.get("workdir").? == .null);
 }

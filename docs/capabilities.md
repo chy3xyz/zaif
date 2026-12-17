@@ -67,7 +67,8 @@ would drop — never a value.
 | Skills | one line per `*.md` file (path and first line) from `skills_dir` and the opt-in `project_skills_dir`; the body is read with bash when the model chooses | global skills are your files; project skills are repository-controlled and off unless you enable them: trust them like `AGENTS.md` |
 | `autocli` / `zcli` notes | a paragraph added when the command is on `PATH`; the zcli note uses project wording inside a zcli project | derived from the installed tool and project files; text |
 | Command registry | one line naming the top commands that succeeded before, from `<AI root>/command-registry.json` (command name and ok/use counts) | derived from the agent's own bash history; names are validated to command-name characters, counts are heuristic |
-| Tool list / profile | names of detected commands and `extra_tools` on `PATH`, and what `tool_profile` chooses to say | config and PATH text |
+| Tool list / profile | names of detected commands and `extra_tools` on `PATH`, one-line usage hints for the built-ins, and what `tool_profile` chooses to say | config and PATH text |
+| Project commands | up to 12 `make <target>` and `npm run <script>` names read from the workdir's Makefile and package.json | repository-controlled text (names only); trust it like `AGENTS.md` |
 | Images | image parts from paths mentioned in the prompt and `-i` attachments | content sent to the model |
 
 **None of the prompt text, project files or tool descriptions is a security
@@ -204,8 +205,9 @@ determined one. Use the OS account, a container or a VM for isolation.
 - **Prompt text** — the system prompt, persona, `instruction`, memory, skills,
   transcript, the `autocli`/`zcli` notes, the command registry note: they steer
   the model, they do not restrict it.
-- **Project files** — `AGENTS.md`, `project_file`, project skills: repository
-  content, untrusted until read, and still only text.
+- **Project files** — `AGENTS.md`, `project_file`, project skills, Makefile
+  targets and package.json script names: repository content, untrusted until
+  read, and still only text.
 - **Tool descriptions** — the fixed tool schema, the `extra_tools` list and the
   detected-command list: descriptions, not enforcement.
 - **The environment filter** — hygiene against an accidental `env` dump; files

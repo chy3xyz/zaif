@@ -41,6 +41,8 @@ testing kept regressing:
   attach     a second terminal attaches to a running REPL over its local socket
   capabilities  the effective capability summary: sandbox none, workdir, limits, env filter, web, attach
   release    tools/release.sh builds a named target's archive, layout and sha256
+  provider-options  temperature, max_tokens and extra_headers reach both provider bodies
+  tool-priming  built-in usage hints and Makefile/package.json commands reach the prompt
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
@@ -2672,6 +2674,134 @@ def case_release(root):
           line == "%s  %s" % (digest, os.path.basename(archive)), line[:200])
     return None
 
+
+def case_provider_options(root):
+    """Sampling options and extra headers reach both provider wire shapes."""
+    print("provider-options")
+    work = os.path.join(root, "work-provider-options")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "provider-options", [{"kind": "text", "text": "ok"}])
+
+    env = Env(root, "provider-options")
+    env.shared_config(port)
+    env.config(temperature=0.25, max_tokens=321,
+               extra_headers=["X-Smoke-Trace: abc", "Authorization: Bearer gateway"])
+    proc = env.run("Say ok.", work)
+    check("openai run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    req = requests_of(log)[-1]
+    body = req["body"]
+    headers = {k.lower(): v for k, v in req["headers"].items()}
+    check("temperature and max_tokens are in the OpenAI chat body",
+          body.get("temperature") == 0.25 and body.get("max_tokens") == 321,
+          "%r %r" % (body.get("temperature"), body.get("max_tokens")))
+    check("extra_headers reach the OpenAI request",
+          headers.get("x-smoke-trace") == "abc", str(headers)[:200])
+    check("a configured Authorization header replaces the api_key header",
+          headers.get("authorization") == "Bearer gateway", str(headers.get("authorization"))[:80])
+    with open(os.path.join(env.dir, "config.json")) as f:
+        saved = json.load(f)
+    check("the session config keeps the provider options",
+          saved.get("temperature") == 0.25 and saved.get("max_tokens") == 321
+          and saved.get("extra_headers") == ["X-Smoke-Trace: abc", "Authorization: Bearer gateway"],
+          str(saved)[:200])
+
+    env_default = Env(root, "provider-options-default")
+    env_default.shared_config(port)
+    proc = env_default.run("Say ok.", work)
+    check("defaults run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    default_body = requests_of(log)[-1]["body"]
+    check("unset temperature and max_tokens are omitted from the OpenAI body",
+          "temperature" not in default_body and "max_tokens" not in default_body,
+          str(list(default_body))[:200])
+
+    env_a = Env(root, "provider-options-anthropic")
+    env_a.shared_config(port)
+    env_a.config(provider="anthropic", api_base="http://127.0.0.1:%d" % port,
+                 temperature=0.5, max_tokens=777,
+                 extra_headers=["X-Smoke-Trace: abc"])
+    proc = env_a.run("Say ok.", work)
+    check("anthropic run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    req = requests_of(log)[-1]
+    body = req["body"]
+    headers = {k.lower(): v for k, v in req["headers"].items()}
+    check("max_tokens and temperature override the Anthropic body defaults",
+          body.get("max_tokens") == 777 and body.get("temperature") == 0.5,
+          "%r %r" % (body.get("max_tokens"), body.get("temperature")))
+    check("extra_headers reach the Anthropic request next to the defaults",
+          headers.get("x-smoke-trace") == "abc" and headers.get("x-api-key") == "smoke-key"
+          and headers.get("anthropic-version") == "2023-06-01", str(headers)[:200])
+
+    env_a_default = Env(root, "provider-options-anthropic-default")
+    env_a_default.shared_config(port)
+    env_a_default.config(provider="anthropic", api_base="http://127.0.0.1:%d" % port)
+    proc = env_a_default.run("Say ok.", work)
+    check("default anthropic run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    default_body = requests_of(log)[-1]["body"]
+    check("anthropic keeps max_tokens 16000 when the option is unset",
+          default_body.get("max_tokens") == 16000 and "temperature" not in default_body,
+          str(default_body.get("max_tokens")))
+    return None
+
+
+def case_tool_priming(root):
+    """Usage hints and project command priming reach the cached prompt prefix."""
+    print("tool-priming")
+    env = Env(root, "priming")
+    work = os.path.join(root, "work-priming")
+    bindir = os.path.join(root, "bin-priming")
+    os.makedirs(work, exist_ok=True)
+    os.makedirs(bindir, exist_ok=True)
+    rg = os.path.join(bindir, "rg")
+    with open(rg, "w") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(rg, 0o755)
+    with open(os.path.join(work, "Makefile"), "w") as f:
+        f.write("build:\n\techo build\n\ntest: build\n\techo test\n")
+    with open(os.path.join(work, "package.json"), "w") as f:
+        json.dump({"scripts": {"lint": "eslint .", "dev": "vite"}}, f)
+    env.path_prepend = bindir
+
+    _, port, log = start_server(root, "priming", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "echo primed", "description": "print a line"}}]},
+        {"kind": "text", "text": "primed"},
+    ])
+    env.shared_config(port)
+    proc = env.run("Say hello.", work)
+    check("exit 0", proc.returncode == 0, proc.stderr[-300:])
+    reqs = requests_of(log)
+    system = system_text(reqs[0]["body"])
+    check("a built-in tool on PATH gets its one-line usage hint",
+          "Usage hints for the tools above" in system and "`rg PATTERN .`" in system,
+          system[:300])
+    check("Makefile targets are named in the prompt",
+          "make build" in system and "make test" in system)
+    check("package.json scripts are named in the prompt",
+          "npm run dev" in system and "npm run lint" in system)
+    check("the priming is identical across the run's requests (a cached prefix)",
+          len(reqs) == 2 and system_text(reqs[1]["body"]) == system)
+
+    off = Env(root, "priming-off")
+    off.shared_config(port)
+    off.config(tool_profile="off")
+    proc = off.run("Say hello.", work)
+    check("tool_profile off run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    off_system = system_text(requests_of(log)[-1]["body"])
+    check("tool_profile off hides the hints and project commands",
+          "Usage hints for the tools above" not in off_system
+          and "Project commands in this workdir" not in off_system, off_system[:200])
+
+    empty = Env(root, "priming-empty")
+    empty_work = os.path.join(root, "work-priming-empty")
+    os.makedirs(empty_work, exist_ok=True)
+    empty.shared_config(port)
+    proc = empty.run("Say hello.", empty_work)
+    check("empty workdir run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    empty_system = system_text(requests_of(log)[-1]["body"])
+    check("a workdir without a Makefile or package.json adds no command line",
+          "Project commands in this workdir" not in empty_system)
+    return None
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -2718,6 +2848,8 @@ CASES = {
     "attach": case_attach,
     "capabilities": case_capabilities,
     "release": case_release,
+    "provider-options": case_provider_options,
+    "tool-priming": case_tool_priming,
 }
 
 

@@ -1015,6 +1015,9 @@ fn runTask(ctx: *Ctx) !TaskResult {
                 .api_key = api_key,
                 .system = system_prompt,
                 .items = &.{ .array = req_items },
+                .temperature = cfg.temperature,
+                .max_tokens = cfg.max_tokens,
+                .extra_headers = cfg.extra_headers,
             };
             // Track output from this attempt only, so a retry cannot be
             // started after the terminal already showed half an answer.
@@ -1904,6 +1907,25 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         "";
     if (guidance.len > 0) {
         tools_note = try std.fmt.allocPrint(alloc, "{s}\n{s}\n", .{ tools_note, guidance });
+    }
+    // One-line usage hints for the built-in commands that are really on PATH,
+    // and the commands the project itself names (Makefile targets, npm
+    // scripts). Both are built once per run, so they sit in the cached prefix.
+    if (profile != .off) {
+        const hints = try prompt_text.builtinToolHints(alloc, io);
+        defer alloc.free(hints);
+        if (hints.len > 0) {
+            const with_hints = try std.fmt.allocPrint(alloc, "{s}{s}", .{ tools_note, hints });
+            if (tools_note.len > 0) alloc.free(tools_note);
+            tools_note = with_hints;
+        }
+        const project_commands = try prompt_text.projectCommandsNote(alloc, io, cfg.workdir.?);
+        defer alloc.free(project_commands);
+        if (project_commands.len > 0) {
+            const with_project = try std.fmt.allocPrint(alloc, "{s}{s}", .{ tools_note, project_commands });
+            if (tools_note.len > 0) alloc.free(tools_note);
+            tools_note = with_project;
+        }
     }
     // autocli: one paragraph, and only when it is installed, because the
     // prompt is paid for on every request.
