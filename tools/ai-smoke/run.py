@@ -1611,6 +1611,11 @@ def case_persona(root):
           init.returncode == 0 and os.path.exists(os.path.join(env.ai, "pe2", "persona.md")), init.stderr[-200:])
     doc3 = json.loads(env.cli("persona", "--json", "--session", "pe2").stdout)
     check("an unedited template is not a persona", doc3.get("has_persona") is False, str(doc3)[:200])
+    pe2_dir = os.path.join(env.ai, "pe2")
+    check("the starter persona is owner-only, as is its session dir",
+          os.stat(os.path.join(pe2_dir, "persona.md")).st_mode & 0o777 == 0o600
+          and os.stat(pe2_dir).st_mode & 0o777 == 0o700,
+          oct(os.stat(pe2_dir).st_mode & 0o777))
 
     # A blank persona file is no persona either (the session file is in use again).
     env.config(persona_file="")
