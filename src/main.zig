@@ -9,7 +9,7 @@ const web = @import("web/cli.zig");
 const skills = @import("skills.zig");
 const persona = @import("persona.zig");
 
-const version = "0.3.0";
+const version = "0.3.1";
 
 const Args = struct {
     prompt: ?[]const u8 = null,
