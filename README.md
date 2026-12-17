@@ -34,7 +34,7 @@ products.
 
 | Pillar | Now | Next |
 | --- | --- | --- |
-| Terminal | one static binary, REPL + one-shot, SSH-friendly | host integration beyond zeg (panes, attach, mobile web) |
+| Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal | host integration beyond zeg (panes, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
 | Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, `memory/index.md` and `instruction` | several facets (DID-style identities) sharing one store |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype | agent-authored commands, zcli integration, tool registry |
@@ -80,11 +80,27 @@ zaif --stats                             # spend across sessions
 | `zaif memory [--json] [--session NAME]` | The long-term memory index a run would read, and its notes |
 | `zaif memory --init [--session NAME]` | Write a starter `memory/index.md` for that session |
 | `zaif log [--json] [--limit N] [--session NAME]` | The life log: one line per finished task |
+| `zaif attach --session NAME` | Attach another terminal to a running REPL (same output and input) |
 | `zaif --rm NAME` | Delete a session |
 | `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
 | `zaif web --status` | Gateway address, per-session channel, attached browsers |
 | `zaif web --session NAME --up [--read-only]` | Enable the web channel of a session |
 | `zaif web --session NAME --down` / `zaif web --stop` | Disable it / stop the gateway |
+
+## Attach to a running REPL
+
+A REPL holds the session lock, so a second `zaif --session NAME` refuses with
+"busy". `zaif attach --session NAME` connects to the running REPL instead, from
+another terminal: what the REPL prints (stdout and stderr) appears there, and a
+line typed there is run as the next task in the same session, exactly as if it
+had been typed at the original prompt. Input sent while a task is running waits
+for that task to finish; Ctrl+C in the attached terminal asks the running task
+to stop. Ctrl+D (or closing the terminal) detaches and leaves the REPL running.
+
+The connection is a local Unix-domain socket in the session directory,
+`<session>/attach.sock` (owner-only, created by the REPL and removed when it
+exits; not created by a one-shot `-p` run). The session lock is unchanged and
+never taken by attach.
 
 ## Browser terminal
 

@@ -10,6 +10,7 @@ const skills = @import("skills.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
 const lifelog = @import("lifelog.zig");
+const attach = @import("attach.zig");
 
 const version = "0.3.3";
 
@@ -29,6 +30,7 @@ const Args = struct {
     persona: bool = false,
     memory: bool = false,
     log: bool = false,
+    attach: bool = false,
     log_limit: ?u32 = null,
     init: bool = false,
     json: bool = false,
@@ -119,6 +121,8 @@ pub fn parseArgs(
             args.memory = true;
         } else if (std.mem.eql(u8, arg, "log")) {
             args.log = true;
+        } else if (std.mem.eql(u8, arg, "attach")) {
+            args.attach = true;
         } else if (std.mem.eql(u8, arg, "--limit")) {
             const v = try optionValue(argv, &i, "--limit", failure);
             args.log_limit = std.fmt.parseInt(u32, v, 10) catch return error.BadLimit;
@@ -342,6 +346,14 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         return;
     }
 
+    if (args.attach) {
+        const code = attach.run(alloc, io, args.session) catch |err| {
+            std.debug.print("zaif attach: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
     const code = agent.run(alloc, io, .{
         .session_name = args.session,
         .prompt = args.prompt,
@@ -380,7 +392,13 @@ fn printHelp() void {
         \\  zaif log [--json] [--limit N] [--session NAME]
         \\                               the life log: one line per finished task
         \\  zaif --rm NAME               delete a session
+        \\  zaif attach --session NAME   attach another terminal to a running REPL
         \\  zaif web --status            browser gateway and per session access
+        \\
+        \\ATTACH (zaif attach):
+        \\      --session NAME     session of the running REPL (default: default)
+        \\      Ctrl+C asks the running task to stop; Ctrl+D detaches; the REPL
+        \\      keeps running and the session lock stays with it.
         \\
         \\WEB (zaif web):
         \\      --serve            run the browser gateway (foreground)
@@ -598,6 +616,21 @@ test "zaif main rejects what it cannot use" {
 
     failure = .{};
     try std.testing.expectError(error.BadConnections, parseArgs(alloc, &.{ "web", "--max-connections", "-1" }, &failure));
+}
+
+test "zaif main parses attach with a session" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+    var args = try parseArgs(alloc, &.{ "attach", "--session", "dev" }, &failure);
+    defer args.images.deinit(alloc);
+    try std.testing.expect(args.attach);
+    try std.testing.expect(args.session_explicit);
+    try std.testing.expectEqualStrings("dev", args.session);
+    try std.testing.expect(args.prompt == null);
+
+    var plain = try parseArgs(alloc, &.{ "--session", "dev" }, &failure);
+    defer plain.images.deinit(alloc);
+    try std.testing.expect(!plain.attach);
 }
 
 test "zaif main keeps the defaults when nothing is given" {

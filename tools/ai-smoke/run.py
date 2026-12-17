@@ -32,6 +32,7 @@ testing kept regressing:
   persona    the session persona.md reaches the system prompt; persona_file overrides it
   memory     the memory index and its notes reach the prompt; memory_dir overrides it
   log        the life log: one JSON line per finished task and `zaif log`
+  attach     a second terminal attaches to a running REPL over its local socket
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
@@ -1736,6 +1737,95 @@ def case_log(root):
     check("life_log false adds no line", len(after) == before_off, str(len(after)))
     return None
 
+def case_attach(root):
+    """A running REPL serves a local socket: a second CLI attaches while the lock is held."""
+    print("attach")
+    env = Env(root, "att")
+    work = os.path.join(root, "work-att")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "att", [{"kind": "text", "text": "attached answer"}])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY")
+
+    sock = os.path.join(env.dir, "attach.sock")
+    repl = subprocess.Popen([ZAIF, "--session", "att"], cwd=work, env=env.env(),
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    att = None
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not os.path.exists(sock):
+            time.sleep(0.05)
+        check("a running REPL opens attach.sock in the session directory", os.path.exists(sock))
+        if not os.path.exists(sock):
+            return None
+        check("the attach socket is owner-only", os.stat(sock).st_mode & 0o777 == 0o600,
+              oct(os.stat(sock).st_mode & 0o777))
+        check("the session directory is still owner-only", os.stat(env.dir).st_mode & 0o777 == 0o700)
+
+        busy = env.cli("-p", "second", "--session", "att")
+        check("a plain --session still refuses with busy",
+              busy.returncode == 1 and "busy" in busy.stderr, busy.stderr[-200:])
+
+        att = subprocess.Popen([ZAIF, "attach", "--session", "att"], cwd=work, env=env.env(),
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+        seen = []
+        def pump():
+            for line in att.stdout:
+                seen.append(line)
+        threading.Thread(target=pump, daemon=True).start()
+
+        att.stdin.write("say attached answer\n")
+        att.stdin.flush()
+
+        deadline = time.monotonic() + 30
+        found = False
+        while time.monotonic() < deadline:
+            if "attached answer" in "".join(seen):
+                found = True
+                break
+            time.sleep(0.05)
+        check("the attached terminal sees the live reply", found, "".join(seen)[-200:])
+
+        deadline = time.monotonic() + 5
+        recorded = False
+        while time.monotonic() < deadline:
+            try:
+                recorded = "say attached answer" in json.dumps(env.transcript())
+            except (OSError, ValueError):
+                recorded = False
+            if recorded:
+                break
+            time.sleep(0.05)
+        check("the attached line ran in the same session", recorded)
+
+        att.stdin.close()
+        att.wait(timeout=15)
+        check("EOF detaches the client with exit 0", att.returncode == 0, str(att.returncode))
+        check("the REPL is still running after the client left", repl.poll() is None,
+              "repl exited %s" % repl.poll())
+
+        repl.stdin.write("/quit\n")
+        repl.stdin.flush()
+        out, err = repl.communicate(timeout=30)
+        check("the REPL quits cleanly after an attach", repl.returncode == 0, err[-200:])
+        check("the socket is removed when the REPL exits", not os.path.exists(sock))
+
+        gone = env.cli("attach", "--session", "att")
+        check("attach without a running REPL exits 1 with a hint",
+              gone.returncode == 1 and "no running interactive REPL" in gone.stderr, gone.stderr[-200:])
+    finally:
+        for proc in (att, repl):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+    return None
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -1773,6 +1863,7 @@ CASES = {
     "persona": case_persona,
     "memory": case_memory,
     "log": case_log,
+    "attach": case_attach,
 }
 
 

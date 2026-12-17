@@ -17,7 +17,9 @@ it can use instead of waiting for the next release.
 The terminal is the product surface, not a transport. One static Zig binary,
 no runtime, works locally, over SSH, inside a multiplexer pane and through its
 own browser terminal (`zaif web`). The REPL is a first-class mode: start it,
-work for an hour, stop it with Ctrl+C, come back to the same session.
+work for an hour, stop it with Ctrl+C, come back to the same session. A
+second terminal can attach to the running REPL with `zaif attach --session
+NAME` over an owner-only local socket and share its output and input.
 
 ### 2. FreeHand-style loop
 
@@ -87,8 +89,9 @@ The agent should be able to grow its own command surface:
    `memory/index.md` in the session directory (or `memory_dir`) is the
    long-term index the agent curates, shown in the system prompt with its
    note files, with `zaif memory [--init]`; and the life log: one JSON line per
-   finished task in `life.log` (`zaif log`).
+   finished task in `life.log` (`zaif log`). `zaif attach --session NAME`
+   connects a second terminal to the running REPL through an owner-only
+   per-session Unix socket, the lock staying with the REPL.
 5. **1.0** — stable session format, migration tools, packaging (macOS/Linux
    release artifacts), and a documented capability model. Still open:
-   multiple persona facets, attach to a running agent from the CLI and the
-   zcli bridge.
+   multiple persona facets and the zcli bridge.

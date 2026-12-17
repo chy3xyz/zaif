@@ -41,6 +41,7 @@ const context = @import("context.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
 const lifelog = @import("lifelog.zig");
+const attach = @import("attach.zig");
 
 pub const Config = config.Config;
 const getStr = config.getStr;
@@ -180,9 +181,11 @@ fn stdoutWriteAll(bytes: []const u8) void {
     var written: usize = 0;
     while (written < bytes.len) {
         const n = Cw.write(1, bytes.ptr + written, bytes.len - written);
-        if (n <= 0) return;
+        if (n <= 0) break;
         written += @as(usize, @intCast(n));
     }
+    // An attached terminal sees the same output (a no-op when nobody is attached).
+    attach.publish(bytes);
 }
 
 fn stderrPrint(comptime fmt: []const u8, args: anytype) void {
@@ -194,9 +197,10 @@ fn stderrPrint(comptime fmt: []const u8, args: anytype) void {
     var written: usize = 0;
     while (written < s.len) {
         const n = Cw.write(2, s.ptr + written, s.len - written);
-        if (n <= 0) return;
+        if (n <= 0) break;
         written += @as(usize, @intCast(n));
     }
+    attach.publish(s);
 }
 
 // ---------------------------------------------------------------- agent
@@ -1282,17 +1286,39 @@ fn runRepl(ctx: *Ctx) !u8 {
     // The meter line and /status measure from run_t0; without a task yet it would
     // otherwise read as "now minus the epoch".
     ag.run_t0 = nowMs();
+
+    // Attach: a per-session local socket lets `zaif attach --session NAME` in
+    // another terminal share this REPL's output and input. Only a REPL serves
+    // it: a one-shot -p run has no socket. The session lock is untouched.
+    const attach_srv: ?*attach.Server = attach.Server.start(alloc, io, paths.base, paths.dir) catch |err| blk: {
+        stderrPrint("zaif: attach is unavailable: {s}\n", .{@errorName(err)});
+        break :blk null;
+    };
+    if (attach_srv) |srv| attach.activate(srv);
+    defer {
+        attach.deactivate();
+        if (attach_srv) |srv| srv.stop();
+    }
+
     stderrPrint("zaif: interactive session {s} (commands: /model NAME, /status, /tokens [WINDOW], /tools, /compact TOKENS, /budget USD, /quit)\n", .{paths.dir});
+    if (attach_srv != null) stderrPrint("zaif: attach from another terminal: zaif attach --session {s}\n", .{ctx.session_name});
 
     var stdin_buf: [8192]u8 = undefined;
     var fin = Io.File.stdin().readerStreaming(io, &stdin_buf);
 
     while (true) {
         stdoutWriteAll("zaif> ");
-        const line_opt = fin.interface.takeDelimiter('\n') catch |err| {
-            stderrPrint("zaif: stdin read failed: {s}\n", .{@errorName(err)});
-            return 0;
+        var queued: ?[]u8 = null;
+        const line_opt: ?[]const u8 = if (attach_srv) |srv| blk: {
+            queued = srv.nextLine();
+            break :blk queued;
+        } else blk: {
+            break :blk fin.interface.takeDelimiter('\n') catch |err| {
+                stderrPrint("zaif: stdin read failed: {s}\n", .{@errorName(err)});
+                return 0;
+            };
         };
+        defer if (queued) |q| alloc.free(q);
         const line = line_opt orelse {
             stdoutWriteAll("\n");
             return 0;
@@ -2088,4 +2114,5 @@ test {
     _ = @import("persona.zig");
     _ = @import("memory.zig");
     _ = @import("lifelog.zig");
+    _ = @import("attach.zig");
 }

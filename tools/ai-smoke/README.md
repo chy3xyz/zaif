@@ -34,6 +34,7 @@ Two layers, both run against the real `zaif` binary:
 | persona | `persona.md` and `persona_file` reach the system prompt; `zaif persona [--json] [--init]` |
 | memory | the memory index and its note names reach the prompt; `memory_dir` overrides; `zaif memory [--json] [--init]` |
 | log | the life log gets one JSON line per finished task; `zaif log [--json] [--limit] [--session]`; `life_log: false` stops it |
+| attach | a running REPL serves an owner-only socket; a second CLI attaches while the lock is held, sees the reply, sends a task; Ctrl+D detaches and the socket goes away on exit |
 
 Requirements: `python3`, and a built binary at `zig-out/bin/zaif`
 (`make ai-smoke` builds it). Scratch state goes to a temp directory and is
