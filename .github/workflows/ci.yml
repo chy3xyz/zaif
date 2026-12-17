@@ -38,3 +38,5 @@ jobs:
         run: |
           zig build
           python3 tools/ai-smoke/run.py
+      - name: Scenario suite
+        run: python3 tools/scenarios/run.py

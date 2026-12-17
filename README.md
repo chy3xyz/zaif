@@ -358,6 +358,10 @@ not trust, and use a container or a separate account for untrusted work.
 - `make smoke`: `tools/ai-smoke/run.py` drives the real binary against a
   scripted fake provider: tool round-trips, transcript, result.md, images,
   Anthropic wire shape, budgets, locks, compaction and permissions.
+- `make scenarios`: `tools/scenarios/run.py` tells short stories across the
+  1.0 features: a first day, two facets over one memory store, migrating an
+  old session, attaching a second terminal, `zaif capabilities` and the
+  prompt surface (skills, the zcli note).
 - `tools/ai-smoke/live.py`: optional live-model evaluation
   (`ZAIF_AI_LIVE=1`, spends real tokens).
 

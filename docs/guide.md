@@ -663,6 +663,11 @@ session format and migration (an old-style transcript and meta gain version 1,
 a backup, and a matching transcript sha; `--dry-run` and `--check` write
 nothing; the migrated session still lists and continues).
 
+`make scenarios` (`tools/scenarios/run.py`) strings the tested features into
+short stories: a first day, two facets over one memory store, migrating an old
+session, attaching a second terminal, the capability summary and the prompt
+surface; see `tools/scenarios/README.md`.
+
 For model capability rather than harness behaviour, `tools/ai-smoke/live.py`
 runs four graded tasks against a real provider (it spends tokens; see
 `tools/ai-smoke/README.md`).
