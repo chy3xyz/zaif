@@ -7,7 +7,38 @@ const config = @import("config.zig");
 const getStr = config.getStr;
 const getInt = config.getInt;
 
-pub const version = "0.1";
+/// The on-disk session format. `transcript.json` and `state/meta.json` both
+/// carry this integer as "version"; readers accept older files (a missing
+/// transcript version, or the 0.1-era meta string "0.1") and refuse a newer
+/// one. The contract is docs/session-format.md.
+pub const format_version: u32 = 1;
+
+/// The version string the 0.1 series wrote into meta.json. Migration
+/// normalises it to format_version; loading still accepts it.
+pub const legacy_version = "0.1";
+
+/// How the "version" field of a session JSON document reads.
+pub const VersionClass = enum { missing, older, current, future, invalid };
+
+pub fn classifyVersion(obj: std.json.ObjectMap) VersionClass {
+    const v = obj.get("version") orelse return .missing;
+    switch (v) {
+        .integer => |n| {
+            if (n == @as(i64, format_version)) return .current;
+            if (n > @as(i64, format_version)) return .future;
+            if (n >= 0) return .older;
+            return .invalid;
+        },
+        .string => |s| {
+            // 0.1-era meta files wrote the string "0.1"; a stringified "1"
+            // is tolerated as another older spelling and normalised by
+            // migration to the integer form writers now produce.
+            if (std.mem.eql(u8, s, legacy_version) or std.mem.eql(u8, s, "1")) return .older;
+            return .invalid;
+        },
+        else => return .invalid,
+    }
+}
 
 // ---------------------------------------------------------------- meta
 
@@ -35,7 +66,7 @@ pub fn saveMeta(alloc: std.mem.Allocator, io: Io, path: []const u8, m: Meta) !vo
     defer arena.deinit();
     const a = arena.allocator();
     var om: std.json.ObjectMap = .{};
-    try om.put(a, "version", .{ .string = version });
+    try om.put(a, "version", .{ .integer = format_version });
     try om.put(a, "turn", .{ .integer = m.turn });
     try om.put(a, "tool_calls", .{ .integer = m.tool_calls });
     try om.put(a, "bash_calls", .{ .integer = m.bash_calls });
@@ -64,6 +95,9 @@ pub fn loadMeta(alloc: std.mem.Allocator, io: Io, path: []const u8) !Meta {
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, alloc, raw, .{}) catch return m;
     if (parsed != .object) return m;
     const obj = parsed.object;
+    // A newer format may have changed the meaning of these fields: do not
+    // hand it to callers that will rewrite it with this build's shape.
+    if (classifyVersion(obj) == .future) return error.UnsupportedSessionFormat;
     if (getInt(obj, "turn")) |n| m.turn = @intCast(@max(0, n));
     if (getInt(obj, "tool_calls")) |n| m.tool_calls = @intCast(@max(0, n));
     if (getInt(obj, "bash_calls")) |n| m.bash_calls = @intCast(@max(0, n));
@@ -181,7 +215,12 @@ pub fn listSessionInfos(alloc: std.mem.Allocator, io: Io) ![]SessionInfo {
         // A stray directory in the AI root must not break the whole listing.
         if (!validSessionName(name)) continue;
         const paths = try resolvePaths(alloc, name);
-        const meta = try loadMeta(alloc, io, paths.meta);
+        // A session written by a newer zaif is still listed by name; its
+        // fields are left out rather than failing the whole listing.
+        const meta = loadMeta(alloc, io, paths.meta) catch |err| switch (err) {
+            error.UnsupportedSessionFormat => Meta{},
+            else => return err,
+        };
         try out.append(alloc, .{
             .name = name,
             .model = meta.model,
@@ -374,4 +413,24 @@ test "the model table groups sessions and sorts by spend" {
     try std.testing.expectEqual(@as(u64, 13), rows[1].turns);
     try std.testing.expectEqual(@as(u64, 1200), rows[1].input_tokens);
     try std.testing.expectEqualStrings(model_unset, rows[2].model);
+}
+
+test "session format versions classify older, current and future" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { json: []const u8, want: VersionClass }{
+        .{ .json = "{}", .want = .missing },
+        .{ .json = "{\"version\":\"0.1\"}", .want = .older },
+        .{ .json = "{\"version\":0}", .want = .older },
+        .{ .json = "{\"version\":1}", .want = .current },
+        .{ .json = "{\"version\":\"1\"}", .want = .older },
+        .{ .json = "{\"version\":2}", .want = .future },
+        .{ .json = "{\"version\":\"later\"}", .want = .invalid },
+        .{ .json = "{\"version\":null}", .want = .invalid },
+    };
+    for (cases) |c| {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, a, c.json, .{});
+        try std.testing.expectEqual(c.want, classifyVersion(v.object));
+    }
 }

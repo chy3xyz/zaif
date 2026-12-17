@@ -34,11 +34,13 @@ testing kept regressing:
   memory     the memory index and its notes reach the prompt; memory_dir overrides it
   facet      a named persona facet replaces persona.md and shares one memory store
   log        the life log: one JSON line per finished task and `zaif log`
+  migrate    an old-style session gains format version 1, a backup and a matching sha; --dry-run/--check write nothing
   attach     a second terminal attaches to a running REPL over its local socket
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -1947,6 +1949,110 @@ def case_log(root):
     check("life_log false adds no line", len(after) == before_off, str(len(after)))
     return None
 
+
+def case_migrate(root):
+    """An old-style session is upgraded to format 1; --dry-run and --check write nothing."""
+    print("migrate")
+    env = Env(root, "mig")
+    work = os.path.join(root, "work-mig")
+    os.makedirs(work, exist_ok=True)
+    _, port, _ = start_server(root, "mig", [{"kind": "text", "text": "still here"}])
+    env.shared_config(port)
+    env.config(model="deepseek-chat", provider="openai-chat",
+               api_base="http://127.0.0.1:%d/v1" % port, api_key_env="SMOKE_KEY")
+
+    old_items = [{"role": "user", "content": "old task"},
+                 {"role": "assistant", "content": "old answer"}]
+    transcript_path = os.path.join(env.dir, "transcript.json")
+    meta_path = os.path.join(env.dir, "state", "meta.json")
+    os.makedirs(os.path.dirname(meta_path), exist_ok=True)
+    with open(transcript_path, "w") as f:
+        json.dump({"items": old_items}, f)
+    with open(meta_path, "w") as f:
+        json.dump({"version": "0.1", "turn": 1, "saved_len": 2,
+                   "transcript_sha": "stale"}, f)
+
+    def snapshot():
+        out = {}
+        for base, _, files in os.walk(env.dir):
+            for name in files:
+                p = os.path.join(base, name)
+                with open(p, "rb") as f:
+                    out[os.path.relpath(p, env.dir)] = f.read()
+        return out
+
+    before = snapshot()
+    chk = env.cli("migrate", "--check", "--session", "mig")
+    check("--check sees a session that needs migration",
+          chk.returncode == 1 and "needs migration" in chk.stdout, (chk.returncode, chk.stdout[-300:]))
+    check("--check writes nothing", snapshot() == before)
+
+    dry = env.cli("migrate", "--dry-run", "--session", "mig")
+    check("--dry-run says what would change",
+          dry.returncode == 0 and "would migrate" in dry.stdout, (dry.returncode, dry.stdout[-300:]))
+    check("--dry-run writes nothing", snapshot() == before)
+
+    mig = env.cli("migrate", "--session", "mig")
+    check("migrate exits 0", mig.returncode == 0, mig.stderr[-300:])
+    check("the report names the files it changed", "transcript.json" in mig.stdout and "meta.json" in mig.stdout,
+          mig.stdout[-300:])
+    with open(transcript_path) as f:
+        doc = json.load(f)
+    with open(meta_path) as f:
+        meta = json.load(f)
+    check("transcript gained integer version 1",
+          doc.get("version") == 1 and isinstance(doc.get("version"), int), doc.get("version"))
+    check("the transcript items are unchanged", doc.get("items") == old_items)
+    check("meta version became integer 1",
+          meta.get("version") == 1 and isinstance(meta.get("version"), int), meta.get("version"))
+    with open(transcript_path, "rb") as f:
+        new_bytes = f.read()
+    check("meta transcript_sha matches the new transcript bytes",
+          meta.get("transcript_sha") == hashlib.sha256(new_bytes).hexdigest(), meta.get("transcript_sha"))
+    backups = glob.glob(os.path.join(env.dir, "state", "pre-migrate-*.bak"))
+    check("a backup of each changed file was written", len(backups) >= 2, backups)
+    check("the transcript backup holds the old bytes",
+          any(open(b, "rb").read() == before["transcript.json"] for b in backups))
+
+    after = snapshot()
+    again = env.cli("migrate", "--session", "mig")
+    check("a second migrate is a no-op", again.returncode == 0 and "up to date" in again.stdout,
+          again.stdout[-200:])
+    check("the second migrate changes no bytes", snapshot() == after)
+    chk2 = env.cli("migrate", "--check", "--session", "mig")
+    check("--check exits 0 after migration", chk2.returncode == 0, chk2.returncode)
+
+    listed = env.cli("--list", "--json")
+    try:
+        names = [row.get("name") for row in json.loads(listed.stdout)]
+    except ValueError:
+        names = []
+    check("--list still reads the migrated session", listed.returncode == 0 and "mig" in names,
+          listed.stdout[:200])
+
+    proc = env.run("Continue after the migration.", work)
+    check("the migrated session still runs", proc.returncode == 0, proc.stderr[-300:])
+    text = json.dumps(env.transcript())
+    check("the old transcript is kept and the new task appended",
+          "old answer" in text and "Continue after the migration." in text and "still here" in text,
+          text[:200])
+
+    # A whole-root migrate visits every valid session, not just the default.
+    alt = os.path.join(root, "ai-mig-all")
+    for name in ("one", "two"):
+        os.makedirs(os.path.join(alt, name, "state"), exist_ok=True)
+        with open(os.path.join(alt, name, "transcript.json"), "w") as f:
+            json.dump({"items": [{"role": "user", "content": name}]}, f)
+        with open(os.path.join(alt, name, "state", "meta.json"), "w") as f:
+            json.dump({"version": "0.1"}, f)
+    allenv = dict(env.env(), ZAIF_AI_DIR=alt)
+    allrun = subprocess.run([ZAIF, "migrate"], env=allenv, capture_output=True, text=True, timeout=60)
+    docs = [json.load(open(os.path.join(alt, name, "transcript.json"))) for name in ("one", "two")]
+    check("migrate without --session visits every session",
+          allrun.returncode == 0 and all(d.get("version") == 1 for d in docs),
+          (allrun.returncode, allrun.stderr[-200:]))
+    return None
+
 def case_attach(root):
     """A running REPL serves a local socket: a second CLI attaches while the lock is held."""
     print("attach")
@@ -2075,6 +2181,7 @@ CASES = {
     "memory": case_memory,
     "facet": case_facet,
     "log": case_log,
+    "migrate": case_migrate,
     "attach": case_attach,
 }
 

@@ -12,6 +12,7 @@ const memory = @import("memory.zig");
 const lifelog = @import("lifelog.zig");
 const facet = @import("facet.zig");
 const attach = @import("attach.zig");
+const migrate = @import("migrate.zig");
 
 const version = "0.4.0";
 
@@ -35,6 +36,9 @@ const Args = struct {
     facet_name: ?[]const u8 = null,
     log: bool = false,
     attach: bool = false,
+    migrate: bool = false,
+    migrate_dry_run: bool = false,
+    migrate_check: bool = false,
     log_limit: ?u32 = null,
     init: bool = false,
     json: bool = false,
@@ -119,6 +123,7 @@ pub fn parseArgs(
             args.skills = true;
         } else if (std.mem.eql(u8, arg, "--check")) {
             args.skills_check = true;
+            args.migrate_check = true;
         } else if (std.mem.eql(u8, arg, "persona")) {
             args.persona = true;
         } else if (std.mem.eql(u8, arg, "memory")) {
@@ -137,6 +142,10 @@ pub fn parseArgs(
             args.log = true;
         } else if (std.mem.eql(u8, arg, "attach")) {
             args.attach = true;
+        } else if (std.mem.eql(u8, arg, "migrate")) {
+            args.migrate = true;
+        } else if (std.mem.eql(u8, arg, "--dry-run")) {
+            args.migrate_dry_run = true;
         } else if (std.mem.eql(u8, arg, "--limit")) {
             const v = try optionValue(argv, &i, "--limit", failure);
             args.log_limit = std.fmt.parseInt(u32, v, 10) catch return error.BadLimit;
@@ -277,6 +286,18 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .init = args.init,
         }) catch |err| {
             std.debug.print("zaif persona: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
+    if (args.migrate) {
+        const code = migrate.run(alloc, io, .{
+            .session = if (args.session_explicit) args.session else null,
+            .dry_run = args.migrate_dry_run,
+            .check_only = args.migrate_check,
+        }) catch |err| {
+            std.debug.print("zaif migrate: {s}\n", .{@errorName(err)});
             std.process.exit(1);
         };
         std.process.exit(code);
@@ -425,12 +446,19 @@ fn printHelp() void {
         \\                               the life log: one line per finished task
         \\  zaif --rm NAME               delete a session
         \\  zaif attach --session NAME   attach another terminal to a running REPL
+        \\  zaif migrate [--session NAME] [--dry-run] [--check]
+        \\                               upgrade session files to the current format
         \\  zaif web --status            browser gateway and per session access
         \\
         \\ATTACH (zaif attach):
         \\      --session NAME     session of the running REPL (default: default)
         \\      Ctrl+C asks the running task to stop; Ctrl+D detaches; the REPL
         \\      keeps running and the session lock stays with it.
+        \\
+        \\MIGRATE (zaif migrate):
+        \\      --session NAME     only this session (default: every session)
+        \\      --dry-run          show what would change; write nothing
+        \\      --check            exit 1 if any session needs migration
         \\
         \\WEB (zaif web):
         \\      --serve            run the browser gateway (foreground)
@@ -467,7 +495,8 @@ fn printHelp() void {
         \\
         \\Session config: <ZAIF_AI_DIR>/<session>/config.json (model, provider,
         \\api_base, api_key_env, workdir, max_cost_usd, ...). transcript.json and
-        \\result.md live next to it. Files are created owner-only (0600).
+        \\state/meta.json are format version 1 (docs/session-format.md); the run's
+        \\result is log/result.md. Files are created owner-only (0600).
         \\
         \\The agent runs commands as your user with no sandbox. Read the README
         \\before pointing it at anything you would not run yourself.
@@ -697,4 +726,27 @@ test "zaif main parses facet list, init and use" {
     try std.testing.expectEqualStrings("use", use.facet_action.?);
     try std.testing.expectEqualStrings("engineer", use.facet_name.?);
     try std.testing.expectEqualStrings("dev", use.session);
+}
+
+test "zaif main parses migrate flags" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+    var args = try parseArgs(alloc, &.{ "migrate", "--session", "old", "--dry-run", "--check" }, &failure);
+    defer args.images.deinit(alloc);
+    try std.testing.expect(args.migrate);
+    try std.testing.expect(args.migrate_dry_run);
+    try std.testing.expect(args.migrate_check);
+    try std.testing.expect(args.session_explicit);
+    try std.testing.expectEqualStrings("old", args.session);
+    try std.testing.expect(args.prompt == null);
+
+    var all = try parseArgs(alloc, &.{"migrate"}, &failure);
+    defer all.images.deinit(alloc);
+    try std.testing.expect(all.migrate);
+    try std.testing.expect(!all.session_explicit);
+
+    var check = try parseArgs(alloc, &.{ "skills", "--check" }, &failure);
+    defer check.images.deinit(alloc);
+    try std.testing.expect(check.skills);
+    try std.testing.expect(check.skills_check);
 }
