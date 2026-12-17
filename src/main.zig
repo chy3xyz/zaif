@@ -10,6 +10,7 @@ const skills = @import("skills.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
 const lifelog = @import("lifelog.zig");
+const facet = @import("facet.zig");
 
 const version = "0.3.3";
 
@@ -28,6 +29,9 @@ const Args = struct {
     skills_check: bool = false,
     persona: bool = false,
     memory: bool = false,
+    facet: bool = false,
+    facet_action: ?[]const u8 = null,
+    facet_name: ?[]const u8 = null,
     log: bool = false,
     log_limit: ?u32 = null,
     init: bool = false,
@@ -117,6 +121,16 @@ pub fn parseArgs(
             args.persona = true;
         } else if (std.mem.eql(u8, arg, "memory")) {
             args.memory = true;
+        } else if (std.mem.eql(u8, arg, "facet")) {
+            args.facet = true;
+        } else if (args.facet and args.facet_action == null and
+            (std.mem.eql(u8, arg, "list") or std.mem.eql(u8, arg, "init") or std.mem.eql(u8, arg, "use")))
+        {
+            args.facet_action = arg;
+        } else if (args.facet and args.facet_action != null and args.facet_name == null and
+            !std.mem.eql(u8, args.facet_action.?, "list"))
+        {
+            args.facet_name = arg;
         } else if (std.mem.eql(u8, arg, "log")) {
             args.log = true;
         } else if (std.mem.eql(u8, arg, "--limit")) {
@@ -264,6 +278,19 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         std.process.exit(code);
     }
 
+    if (args.facet) {
+        const code = facet.run(alloc, io, .{
+            .action = args.facet_action,
+            .name = args.facet_name,
+            .session = if (args.session_explicit) args.session else null,
+            .json = args.json,
+        }) catch |err| {
+            std.debug.print("zaif facet: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
     if (args.log) {
         const code = lifelog.run(alloc, io, .{
             .session = if (args.session_explicit) args.session else null,
@@ -377,6 +404,11 @@ fn printHelp() void {
         \\                               show the long-term memory index a run would read
         \\  zaif memory --init [--session NAME]
         \\                               write a starter memory index for that session
+        \\  zaif facet list [--json] [--session NAME]
+        \\                               list the persona facets in <AI root>/facets
+        \\  zaif facet init NAME         write a starter facet file
+        \\  zaif facet use NAME [--session NAME]
+        \\                               set the facet of that session (shared memory)
         \\  zaif log [--json] [--limit N] [--session NAME]
         \\                               the life log: one line per finished task
         \\  zaif --rm NAME               delete a session
@@ -608,4 +640,28 @@ test "zaif main keeps the defaults when nothing is given" {
     try std.testing.expectEqualStrings("default", args.session);
     try std.testing.expect(args.prompt == null);
     try std.testing.expect(!args.web);
+}
+
+test "zaif main parses facet list, init and use" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+
+    var list = try parseArgs(alloc, &.{ "facet", "list", "--json", "--session", "dev" }, &failure);
+    defer list.images.deinit(alloc);
+    try std.testing.expect(list.facet);
+    try std.testing.expectEqualStrings("list", list.facet_action.?);
+    try std.testing.expect(list.facet_name == null);
+    try std.testing.expect(list.json);
+    try std.testing.expectEqualStrings("dev", list.session);
+
+    var init = try parseArgs(alloc, &.{ "facet", "init", "engineer" }, &failure);
+    defer init.images.deinit(alloc);
+    try std.testing.expectEqualStrings("init", init.facet_action.?);
+    try std.testing.expectEqualStrings("engineer", init.facet_name.?);
+
+    var use = try parseArgs(alloc, &.{ "facet", "use", "engineer", "--session", "dev" }, &failure);
+    defer use.images.deinit(alloc);
+    try std.testing.expectEqualStrings("use", use.facet_action.?);
+    try std.testing.expectEqualStrings("engineer", use.facet_name.?);
+    try std.testing.expectEqualStrings("dev", use.session);
 }

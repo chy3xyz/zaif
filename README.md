@@ -19,8 +19,8 @@ use it.
 - **Digital life and persona memory.** A session is a continuous identity, not
   a chat log: the transcript, `meta.json`, `result.md` and the project's
   `AGENTS.md` are memory files the model can read and curate. A persona
-  instruction can be set per session; multiple persona facets sharing one
-  memory store are on the roadmap.
+  instruction can be set per session; named persona facets keep distinct
+  voices while sharing one memory store.
 - **Self-extending CLI.** `extra_tools` advertises commands already on
   `PATH`; autocli adapters and zcli projects reach the prompt when their
   tools are installed; the `zedit` prototype shows a small command the agent
@@ -37,7 +37,7 @@ products.
 | --- | --- | --- |
 | Terminal | one static binary, REPL + one-shot, SSH-friendly | host integration beyond zeg (panes, attach, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
-| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, `memory/index.md` and `instruction` | several facets (DID-style identities) sharing one store |
+| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `memory/index.md` and `instruction` | facet switching per run, export and import |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge | agent-authored commands, a tool registry |
 
 ## Install
@@ -80,6 +80,9 @@ zaif --stats                             # spend across sessions
 | `zaif persona --init [--session NAME]` | Write a starter `persona.md` for that session |
 | `zaif memory [--json] [--session NAME]` | The long-term memory index a run would read, and its notes |
 | `zaif memory --init [--session NAME]` | Write a starter `memory/index.md` for that session |
+| `zaif facet list [--json] [--session NAME]` | The named persona facets, their files and first lines |
+| `zaif facet init NAME [--session NAME]` | Write a starter facet file |
+| `zaif facet use NAME [--session NAME]` | Make that session use the facet (one shared memory store) |
 | `zaif log [--json] [--limit N] [--session NAME]` | The life log: one line per finished task |
 | `zaif --rm NAME` | Delete a session |
 | `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
@@ -130,6 +133,18 @@ Current mechanics:
   (a path, relative to the AI directory root) to share one persona across
   sessions; `persona_max_chars` (default 4000) clips a long file with a note.
   A blank file and an unedited starter template add nothing to the prompt.
+- **Facets** are named persona voices: `<AI root>/facets/<name>.md`, in the
+  same format as `persona.md`. Set `facet` in the session config (or run
+  `zaif facet use engineer --session work`) and the facet file replaces
+  `persona.md` / `persona_file` as the `## Persona` block. A facet session's
+  default memory store is `<AI root>/memory`, shared by every facet (an
+  explicit `memory_dir` still wins). `facets_dir` moves the facet directory.
+  Names are 1-32 characters of `a-z0-9._-`, not starting with `.`.
+  `zaif facet list [--json]` shows the files, their first lines and the
+  selected facet; `zaif facet init NAME` writes a starter file;
+  `zaif facet use NAME --session NAME` writes the config and says which file
+  a run will read. A missing or blank facet file adds no persona block, and
+  stderr says so.
 - `memory/index.md` in the session directory is the long-term memory index
   the agent curates across runs: one line per thing worth remembering next
   time. The index becomes a `## Memory index` block of the system prompt; the
@@ -146,9 +161,6 @@ Current mechanics:
   project-level identity and rules.
 - Session names are identities: `zaif --session work` and
   `zaif --session home` keep separate transcripts, budgets and personas.
-
-Roadmap: multiple persona facets (DID-style identities) sharing one memory
-store.
 
 ## Self-extending CLI
 
@@ -199,6 +211,8 @@ A session's `config.json` (all keys optional):
   "project_file": "AGENTS.md",
   "persona_file": null,
   "persona_max_chars": 4000,
+  "facet": null,
+  "facets_dir": null,
   "memory_dir": null,
   "memory_max_chars": 4000,
   "life_log": true,
@@ -245,6 +259,8 @@ session:
 <root>/<session>/config.json     the session config
 <root>/<session>/persona.md      the persona file (optional, yours to edit)
 <root>/<session>/memory/         memory index.md the agent curates, plus note files
+<root>/facets/<name>.md          a named persona facet (optional)
+<root>/memory/                   the shared memory store once facet is set
 <root>/<session>/transcript.json the model's transcript (editable by the model)
 <root>/<session>/meta.json       turn/spend counters
 <root>/<session>/state/          compaction state, locks, trimmed copies
