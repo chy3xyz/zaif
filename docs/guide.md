@@ -5,6 +5,24 @@ curates, a persona that persists across sessions, and a CLI surface that can
 grow. This page is the reference for the current 0.1 behaviour; the product
 direction is in [vision.md](vision.md).
 
+## Install
+
+Tagged releases carry prebuilt `ReleaseSafe` archives for macOS (Apple
+silicon and Intel) and Linux (x86_64 and aarch64). Download the
+`zaif-<tag>-<target>.tar.gz` archive and its `.sha256` file from the
+[releases page](https://github.com/chy3xyz/zaif/releases), check the checksum,
+unpack it, and put the `zaif` binary on your `PATH`. The
+[README](../README.md#install) has the target table and the exact commands.
+
+`tools/release.sh --target TARGET --version TAG` (or `make dist TARGET=...
+VERSION=...`) builds the same archive locally in `dist/`; the release
+workflow calls that script for each target.
+
+To publish a release, push a `v*` tag (for example `git tag v1.0.0 && git push
+origin v1.0.0`). `.github/workflows/release.yml` builds the four archives,
+writes `SHA256SUMS`, and attaches everything to the release for that tag. The
+workflow can also be dispatched by hand for an existing tag.
+
 ## Quick start
 
 ```sh

@@ -42,15 +42,51 @@ products.
 
 ## Install
 
-`@sh
+Prebuilt binaries are attached to every tagged release on the
+[releases page](https://github.com/chy3xyz/zaif/releases). Pick the archive
+for your machine:
+
+| Platform | `uname -s` / `uname -m` | Target in the archive name |
+| --- | --- | --- |
+| macOS, Apple silicon | `Darwin` / `arm64` | `aarch64-macos` |
+| macOS, Intel | `Darwin` / `x86_64` | `x86_64-macos` |
+| Linux, x86_64 | `Linux` / `x86_64` | `x86_64-linux-musl` |
+| Linux, arm64 | `Linux` / `aarch64` | `aarch64-linux-musl` |
+
+```sh
+TAG=v1.0.0                    # the release you are installing
+TARGET=aarch64-macos          # from the table above
+curl -fLO "https://github.com/chy3xyz/zaif/releases/download/$TAG/zaif-$TAG-$TARGET.tar.gz"
+curl -fLO "https://github.com/chy3xyz/zaif/releases/download/$TAG/zaif-$TAG-$TARGET.tar.gz.sha256"
+shasum -a 256 -c "zaif-$TAG-$TARGET.tar.gz.sha256"   # Linux: sha256sum -c
+tar -xzf "zaif-$TAG-$TARGET.tar.gz"
+install -m755 "zaif-$TAG-$TARGET/zaif" ~/.local/bin/zaif
+zaif --version
+```
+
+Each release also carries a combined `SHA256SUMS` file. The archives are
+`ReleaseSafe` builds: the Linux ones link musl statically (any distribution),
+the macOS ones cover Apple silicon and Intel.
+
+To build from source instead (Zig 0.17.1):
+
+```sh
 git clone https://github.com/chy3xyz/zaif.git
 cd zaif
 zig build -Doptimize=ReleaseSafe
 install -m755 zig-out/bin/zaif ~/.local/bin/zaif
-`@
+```
 
-`make install` uses `zig build --prefix ~/.local`. There is no package
-manager formula yet; release archives will appear on the repository page.
+`make install` uses `zig build --prefix ~/.local`. To make the same release
+archive locally for this host or one target:
+
+```sh
+make dist TARGET=aarch64-macos VERSION=v1.0.0
+# same as: tools/release.sh --target aarch64-macos --version v1.0.0
+```
+
+It writes `dist/zaif-v1.0.0-aarch64-macos.tar.gz` and a `.sha256` file beside
+it. The release workflow runs the same script for each target.
 
 ## Quick start
 

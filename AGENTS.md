@@ -38,6 +38,7 @@ explains how to change it without breaking what is already there.
 | `tools/queue/` | `zaif-queue.py`, the answering side of the queue provider |
 | `docs/` | guide, web gateway, the capability model (`docs/capabilities.md`), product vision |
 | `packaging/` | nginx, systemd and launchd templates for the gateway |
+| `.github/workflows/release.yml`, `tools/release.sh` | tagged release archives: ReleaseSafe tarballs for the four targets, `.sha256` files, `make dist` |
 
 ## Tests: make sure they actually run
 

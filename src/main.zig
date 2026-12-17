@@ -14,7 +14,7 @@ const facet = @import("facet.zig");
 const attach = @import("attach.zig");
 const capabilities = @import("capabilities.zig");
 
-const version = "0.4.0";
+const version = std.mem.trim(u8, @embedFile("VERSION"), " \r\n");
 
 const Args = struct {
     prompt: ?[]const u8 = null,
@@ -730,4 +730,9 @@ test "zaif main parses capabilities with a session and json" {
     defer plain.images.deinit(alloc);
     try std.testing.expect(plain.capabilities);
     try std.testing.expectEqualStrings("default", plain.session);
+}
+
+test "zaif main has a build version" {
+    try std.testing.expect(version.len > 0);
+    try std.testing.expect(std.mem.indexOfAny(u8, version, " \t\r\n") == null);
 }
