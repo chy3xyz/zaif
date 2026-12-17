@@ -36,7 +36,7 @@ products.
 | --- | --- | --- |
 | Terminal | one static binary, REPL + one-shot, SSH-friendly | host integration beyond zeg (panes, attach, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
-| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md` and `instruction` | long-term memory index, several facets (DID-style identities) sharing one store |
+| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, `memory/index.md` and `instruction` | several facets (DID-style identities) sharing one store |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype | agent-authored commands, zcli integration, tool registry |
 
 ## Install
@@ -77,6 +77,8 @@ zaif --stats                             # spend across sessions
 | `zaif skills [--json] [--check] [--session NAME]` | The skills a run would see, and files that need a look |
 | `zaif persona [--json] [--session NAME]` | Show the persona file a run would read |
 | `zaif persona --init [--session NAME]` | Write a starter `persona.md` for that session |
+| `zaif memory [--json] [--session NAME]` | The long-term memory index a run would read, and its notes |
+| `zaif memory --init [--session NAME]` | Write a starter `memory/index.md` for that session |
 | `zaif --rm NAME` | Delete a session |
 | `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
 | `zaif web --status` | Gateway address, per-session channel, attached browsers |
@@ -126,14 +128,21 @@ Current mechanics:
   (a path, relative to the AI directory root) to share one persona across
   sessions; `persona_max_chars` (default 4000) clips a long file with a note.
   A blank file and an unedited starter template add nothing to the prompt.
+- `memory/index.md` in the session directory is the long-term memory index
+  the agent curates across runs: one line per thing worth remembering next
+  time. The index becomes a `## Memory index` block of the system prompt; the
+  note files beside it (`*.md`) are read with the tools only when the index
+  points to one. `zaif memory [--session NAME] [--json]` shows the index and
+  the notes. `memory_dir` shares one store between sessions (relative to the
+  AI directory root); `memory_max_chars` (default 4000) clips a long index.
 - `instruction` in `config.json` is a one-line prompt override and still works.
 - `AGENTS.md` (project file) is loaded from the workdir upwards and can carry
   project-level identity and rules.
 - Session names are identities: `zaif --session work` and
   `zaif --session home` keep separate transcripts, budgets and personas.
 
-Roadmap: a long-term memory index the agent curates, and multiple persona
-facets (DID-style identities) sharing one memory store.
+Roadmap: multiple persona facets (DID-style identities) sharing one memory
+store.
 
 ## Self-extending CLI
 
@@ -173,6 +182,8 @@ A session's `config.json` (all keys optional):
   "project_file": "AGENTS.md",
   "persona_file": null,
   "persona_max_chars": 4000,
+  "memory_dir": null,
+  "memory_max_chars": 4000,
   "repeat_guard": 5,
   "compact_over_tokens": 0,
   "compact_at_window_fraction": 0,
@@ -215,6 +226,7 @@ session:
 `@
 <root>/<session>/config.json     the session config
 <root>/<session>/persona.md      the persona file (optional, yours to edit)
+<root>/<session>/memory/         memory index.md the agent curates, plus note files
 <root>/<session>/transcript.json the model's transcript (editable by the model)
 <root>/<session>/meta.json       turn/spend counters
 <root>/<session>/state/          compaction state, locks, trimmed copies

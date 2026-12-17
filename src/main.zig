@@ -8,6 +8,7 @@ const agent = @import("agent.zig");
 const web = @import("web/cli.zig");
 const skills = @import("skills.zig");
 const persona = @import("persona.zig");
+const memory = @import("memory.zig");
 
 const version = "0.3.1";
 
@@ -25,7 +26,8 @@ const Args = struct {
     skills: bool = false,
     skills_check: bool = false,
     persona: bool = false,
-    persona_init: bool = false,
+    memory: bool = false,
+    init: bool = false,
     json: bool = false,
     help: bool = false,
     version: bool = false,
@@ -110,8 +112,10 @@ pub fn parseArgs(
             args.skills_check = true;
         } else if (std.mem.eql(u8, arg, "persona")) {
             args.persona = true;
+        } else if (std.mem.eql(u8, arg, "memory")) {
+            args.memory = true;
         } else if (std.mem.eql(u8, arg, "--init")) {
-            args.persona_init = true;
+            args.init = true;
         } else if (std.mem.eql(u8, arg, "--json")) {
             args.json = true;
         } else if (std.mem.eql(u8, arg, "web")) {
@@ -243,9 +247,21 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         const code = persona.run(alloc, io, .{
             .session = args.session,
             .json = args.json,
-            .init = args.persona_init,
+            .init = args.init,
         }) catch |err| {
             std.debug.print("zaif persona: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
+    if (args.memory) {
+        const code = memory.run(alloc, io, .{
+            .session = args.session,
+            .json = args.json,
+            .init = args.init,
+        }) catch |err| {
+            std.debug.print("zaif memory: {s}\n", .{@errorName(err)});
             std.process.exit(1);
         };
         std.process.exit(code);
@@ -336,6 +352,10 @@ fn printHelp() void {
         \\                               show the persona file a run would read
         \\  zaif persona --init [--session NAME]
         \\                               write a starter persona.md for that session
+        \\  zaif memory [--session NAME] [--json]
+        \\                               show the long-term memory index a run would read
+        \\  zaif memory --init [--session NAME]
+        \\                               write a starter memory index for that session
         \\  zaif --rm NAME               delete a session
         \\  zaif web --status            browser gateway and per session access
         \\

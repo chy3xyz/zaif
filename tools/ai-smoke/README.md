@@ -32,6 +32,7 @@ Two layers, both run against the real `zaif` binary:
 | skills | `skills_dir` files reach the prompt, a project file replaces the global one, `zaif skills --json/--check` |
 | probe | a request to a blackholed address fails inside the connect budget instead of parking |
 | persona | `persona.md` and `persona_file` reach the system prompt; `zaif persona [--json] [--init]` |
+| memory | the memory index and its note names reach the prompt; `memory_dir` overrides; `zaif memory [--json] [--init]` |
 
 Requirements: `python3`, and a built binary at `zig-out/bin/zaif`
 (`make ai-smoke` builds it). Scratch state goes to a temp directory and is

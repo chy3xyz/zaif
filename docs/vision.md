@@ -33,9 +33,10 @@ A session is an identity. The transcript, `meta.json`, `result.md` and the
 project's `AGENTS.md` accumulate across runs. The persona file (`persona.md`
 in the session directory) is the person's document of values, tone and
 standing instructions, read into the system prompt; `instruction` is the
-one-line version. The direction:
+one-line version. The long-term memory index (`memory/index.md`) is the
+agent-curated index of what it learned, with note files it reads on demand.
+The direction:
 
-- a long-term memory index the agent curates and retrieves from,
 - multiple persona facets (DID-style identities) that share one memory store
   but keep distinct voices, for people who work in more than one mode,
 - a life log: what was done, for which project, with which outcome.
@@ -78,10 +79,13 @@ The agent should be able to grow its own command surface:
    `project_skills_dir`) with `zaif skills` to list and check them, a bounded
    connect probe, prices for models outside the built-in table, and macOS in
    CI.
-4. **0.3.x (shipped)** — the persona file: `persona.md` in the session
-   directory (or `persona_file` for one shared document) is read into the
-   system prompt as a `## Persona` block, with `zaif persona [--init]` to show
-   it. Still open: the memory index, multiple persona facets, attach to a
-   running agent from the CLI, the zcli bridge and the life log.
-4. **1.0** — stable session format, migration tools, packaging (macOS/Linux
-   release artifacts), and a documented capability model.
+4. **0.3.x (shipped)** — the persona file (`persona.md`, or `persona_file`
+   for one shared document) is read into the system prompt as a `## Persona`
+   block, with `zaif persona [--init]` to show it; and the memory index:
+   `memory/index.md` in the session directory (or `memory_dir`) is the
+   long-term index the agent curates, shown in the system prompt with its
+   note files, with `zaif memory [--init]`.
+5. **1.0** — stable session format, migration tools, packaging (macOS/Linux
+   release artifacts), and a documented capability model. Still open:
+   multiple persona facets, attach to a running agent from the CLI, the zcli
+   bridge and the life log.

@@ -50,6 +50,8 @@ zaif --stats [--json]
 zaif skills [--json] [--check] [--session NAME]
 zaif persona [--json] [--session NAME]
 zaif persona --init [--session NAME]
+zaif memory [--json] [--session NAME]
+zaif memory --init [--session NAME]
 zaif --rm NAME
 ```
 
@@ -146,6 +148,15 @@ struggling hears about the tool and a run that is going well never does.
   (absolute, or relative to the AI directory root); without it the session's
   own `persona.md` is used. `persona_max_chars` (default 4000) clips a long
   file with a note that says where the rest is.
+- `memory/index.md` in the session directory is the long-term memory index
+  the agent curates across runs: one line per thing worth remembering next
+  time. It becomes a `## Memory index` block of the system prompt; `*.md` note
+  files beside it are read with the bash tool only when an entry points
+  there. `zaif memory [--session NAME] [--json]` shows the index and the
+  notes; `zaif memory --init` writes a starter index (an unedited template is
+  not a memory). `memory_dir` shares one store between sessions (relative to
+  the AI directory root); `memory_max_chars` (default 4000) clips a long index.
+  A run creates the memory directory owner-only.
 - `instruction` in `config.json` is a one-line prompt override and still
   works; `persona.md` is the document for values and tone.
 - `AGENTS.md` is looked up from the workdir upwards (`project_file`); it is
@@ -157,9 +168,9 @@ struggling hears about the tool and a run that is going well never does.
   and spend, and `result.md` records what a run did and which files it
   changed.
 
-Planned: a long-term memory index the agent curates, and multiple persona
-facets (DID-style identities) sharing one memory store. Memory stays plain
-files under the session directory, readable and portable.
+Planned: multiple persona facets (DID-style identities) sharing one memory
+store. Memory stays plain files under the session directory, readable and
+portable.
 
 ## Self-extending CLI
 
@@ -221,6 +232,8 @@ directory (see above), field by field.
 | `project_max_chars` | `8000` | How much of that file goes into the prompt (0 = all of it) |
 | `persona_file` | session `persona.md` | Persona document to use instead; relative paths resolve from the AI directory root |
 | `persona_max_chars` | `4000` | How much of the persona file goes into the prompt (0 = all of it) |
+| `memory_dir` | session `memory/` | Long-term memory store: `index.md` plus note files; relative paths resolve from the AI directory root |
+| `memory_max_chars` | `4000` | How much of the memory index goes into the prompt (0 = all of it) |
 
 Secret-looking variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
 `*_PASSWD`, `*_CREDENTIALS`) are stripped from the bash tool's environment, so

@@ -64,6 +64,13 @@ pub const Config = struct {
     persona_file: ?[]const u8 = null,
     /// How many chars of the persona file reach the system prompt (0 = all).
     persona_max_chars: usize = 4000,
+    /// Directory of the agent's long-term memory: index.md plus note files.
+    /// Null = <session dir>/memory. A relative path is resolved against the
+    /// AI directory root (set it in the shared config to share one store
+    /// across sessions).
+    memory_dir: ?[]const u8 = null,
+    /// How many chars of the memory index reach the system prompt (0 = all).
+    memory_max_chars: usize = 4000,
     /// How many tokens the model's window holds, for the headroom estimate
     /// (0 = guess from the model name, unknown models stay quiet).
     context_window: usize = 0,

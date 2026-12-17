@@ -30,6 +30,7 @@ testing kept regressing:
   skills     skills_dir and project_skills_dir reach the prompt; zaif skills lists and checks
   probe      a request to an unreachable endpoint fails inside the connect budget
   persona    the session persona.md reaches the system prompt; persona_file overrides it
+  memory     the memory index and its notes reach the prompt; memory_dir overrides it
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
@@ -1627,6 +1628,62 @@ def case_persona(root):
     check("a blank persona file adds no persona block", "## Persona" not in sys3, sys3[-200:])
     return None
 
+def case_memory(root):
+    """The memory index: the agent's curated index.md reaches the prompt; memory_dir overrides it."""
+    print("memory")
+    env = Env(root, "me")
+    work = os.path.join(root, "work-me")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "me", [{"kind": "text", "text": "ok"}])
+    env.shared_config(port)
+
+    proc = env.run("Say hello.", work)
+    check("exit 0 on a session with no memory yet", proc.returncode == 0, proc.stderr[-300:])
+    sys0 = system_text(requests_of(log)[-1]["body"])
+    check("the prompt has a memory index block", "## Memory index" in sys0, sys0[-200:])
+    check("with no index the prompt says so", "No memory yet" in sys0)
+    memdir = os.path.join(env.dir, "memory")
+    check("the run creates the memory directory", os.path.isdir(memdir))
+    check("the memory directory is owner-only", os.stat(memdir).st_mode & 0o777 == 0o700, oct(os.stat(memdir).st_mode & 0o777))
+
+    # The agent curates index.md and note files: the index and note names show next run.
+    with open(os.path.join(memdir, "index.md"), "w") as f:
+        f.write("# Memory index\n- prefers terse answers; see terse.md\n")
+    with open(os.path.join(memdir, "terse.md"), "w") as f:
+        f.write("always answer in one line\n")
+    proc = env.run("Say hello again.", work)
+    sys1 = system_text(requests_of(log)[-1]["body"])
+    check("the memory index reaches the system prompt", "prefers terse answers" in sys1, sys1[-300:])
+    check("the prompt lists the note files", "terse.md" in sys1)
+    check("the note text itself is not inlined", "always answer in one line" not in sys1)
+
+    doc = json.loads(env.cli("memory", "--json", "--session", env.session).stdout)
+    check("zaif memory --json reports the index and the notes",
+          doc.get("has_memory") is True and "terse" in doc.get("text", "") and doc.get("notes") == ["terse.md"],
+          json.dumps(doc)[:300])
+    check("zaif memory names the session store as the source", doc.get("source") == "session", str(doc.get("source")))
+
+    # memory_dir points several sessions at one store; a relative path is from the AI root.
+    shared = os.path.join(env.ai, "shared-mem")
+    os.makedirs(shared, exist_ok=True)
+    with open(os.path.join(shared, "index.md"), "w") as f:
+        f.write("- shared fact: the staging host is stg.internal\n")
+    env.config(memory_dir="shared-mem")
+    proc = env.run("Say hello a third time.", work)
+    sys2 = system_text(requests_of(log)[-1]["body"])
+    check("memory_dir replaces the session's memory",
+          "staging host is stg.internal" in sys2 and "prefers terse answers" not in sys2, sys2[-300:])
+    doc2 = json.loads(env.cli("memory", "--json", "--session", env.session).stdout)
+    check("zaif memory reports memory_dir as the source", doc2.get("source") == "memory_dir", str(doc2)[:200])
+
+    # --init writes a starter index; until edited it is not a memory.
+    init = env.cli("memory", "--init", "--session", "me2")
+    check("zaif memory --init writes a starter index",
+          init.returncode == 0 and os.path.exists(os.path.join(env.ai, "me2", "memory", "index.md")), init.stderr[-200:])
+    doc3 = json.loads(env.cli("memory", "--json", "--session", "me2").stdout)
+    check("an unedited memory template is not a memory", doc3.get("has_memory") is False, str(doc3)[:200])
+    return None
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -1662,6 +1719,7 @@ CASES = {
     "skills": case_skills,
     "probe": case_probe,
     "persona": case_persona,
+    "memory": case_memory,
 }
 
 

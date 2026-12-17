@@ -39,6 +39,7 @@ const session = @import("session.zig");
 const interrupt = @import("interrupt.zig");
 const context = @import("context.zig");
 const persona = @import("persona.zig");
+const memory = @import("memory.zig");
 
 pub const Config = config.Config;
 const getStr = config.getStr;
@@ -1544,6 +1545,13 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         cfg.workdir = try alloc.dupe(u8, currentDirAlloc(alloc) orelse ".");
     }
 
+    // The long-term memory index lives in <session dir>/memory by default, or
+    // wherever memory_dir points. Make it owner-only like the session itself.
+    const memory_dir = try memory.dirFor(alloc, paths.base, paths.dir, cfg);
+    defer alloc.free(memory_dir);
+    ensureDirAll(alloc, memory_dir);
+    chmodOwnerOnly(alloc, memory_dir);
+
     // API key.
     const key_env_z = try alloc.dupeSentinel(u8, cfg.api_key_env, 0);
     const api_key: []const u8 = blk: {
@@ -1690,12 +1698,26 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         p.chars,
         if (p.truncated) ", truncated" else "",
     });
+    // The long-term memory index the agent curates across runs, plus the
+    // names of the note files beside it. Read once per run, like the persona.
+    const memory_note: ?memory.Note = memory.loadIndex(alloc, io, memory_dir, cfg.memory_max_chars) catch |err| blk: {
+        stderrPrint("zaif: cannot read the memory index in {s}: {s}\n", .{ memory_dir, @errorName(err) });
+        break :blk null;
+    };
+    defer if (memory_note) |n| memory.freeNote(alloc, n);
+    const memory_notes = memory.listNotes(alloc, io, memory_dir) catch |err| blk: {
+        stderrPrint("zaif: cannot list the memory notes in {s}: {s}\n", .{ memory_dir, @errorName(err) });
+        break :blk try alloc.alloc([]u8, 0);
+    };
+    defer memory.freeNotes(alloc, memory_notes);
     const system_prompt = blk: {
         var base = try renderPrompt(alloc, paths.transcript, cfg.workdir.?, tools_note);
         if (persona_note) |p| {
             const block = try persona.renderBlock(alloc, p);
             base = try std.fmt.allocPrint(alloc, "{s}{s}", .{ base, block });
         }
+        const mem_block = try memory.renderBlock(alloc, memory_dir, memory_note, memory_notes);
+        base = try std.fmt.allocPrint(alloc, "{s}{s}", .{ base, mem_block });
         const note = project orelse break :blk base;
         stderrPrint("[harness] project instructions: {s} ({d} chars{s})\n", .{
             note.path,
@@ -2023,4 +2045,5 @@ test {
     _ = @import("session.zig");
     _ = @import("skills.zig");
     _ = @import("persona.zig");
+    _ = @import("memory.zig");
 }
