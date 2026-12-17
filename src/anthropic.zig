@@ -142,7 +142,9 @@ fn buildBody(alloc: std.mem.Allocator, opts: CallOpts, stream: bool) ![]u8 {
 
     var body_om: std.json.ObjectMap = .{};
     try body_om.put(a, "model", .{ .string = opts.model });
-    try body_om.put(a, "max_tokens", .{ .integer = default_max_tokens });
+    const max_tokens: i64 = if (opts.max_tokens) |n| @intCast(n) else default_max_tokens;
+    try body_om.put(a, "max_tokens", .{ .integer = max_tokens });
+    if (opts.temperature) |t| try body_om.put(a, "temperature", .{ .float = t });
     try body_om.put(a, "system", .{ .string = opts.system });
     try body_om.put(a, "messages", .{ .array = try buildMessages(a, opts.items) });
     try body_om.put(a, "tools", .{ .array = try buildTools(a) });
@@ -151,6 +153,20 @@ fn buildBody(alloc: std.mem.Allocator, opts: CallOpts, stream: bool) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(a);
     try std.json.Stringify.value(std.json.Value{ .object = body_om }, .{ .whitespace = .minified }, &aw.writer);
     return try alloc.dupe(u8, aw.written());
+}
+
+/// The Messages headers: the two Anthropic defaults plus the configured
+/// extras. A configured header with a default's name replaces it rather than
+/// being sent twice (custom auth often means replacing x-api-key).
+fn requestHeaders(alloc: std.mem.Allocator, opts: CallOpts) ![]std.http.Header {
+    const given = try provider.extraHeaders(alloc, opts.extra_headers);
+    defer alloc.free(given);
+    var headers: std.ArrayList(std.http.Header) = .empty;
+    errdefer headers.deinit(alloc);
+    if (!provider.hasHeader(given, "x-api-key")) try headers.append(alloc, .{ .name = "x-api-key", .value = opts.api_key });
+    if (!provider.hasHeader(given, "anthropic-version")) try headers.append(alloc, .{ .name = "anthropic-version", .value = anthropic_version });
+    try headers.appendSlice(alloc, given);
+    return headers.toOwnedSlice(alloc);
 }
 
 fn apiUrl(alloc: std.mem.Allocator, api_base: []const u8) ![]u8 {
@@ -248,19 +264,17 @@ pub fn call(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag) !Repl
     var client: std.http.Client = .{ .allocator = alloc, .io = io };
     defer client.deinit();
 
-    const extra = [_]std.http.Header{
-        .{ .name = "x-api-key", .value = opts.api_key },
-        .{ .name = "anthropic-version", .value = anthropic_version },
-    };
+    const headers = try requestHeaders(alloc, opts);
+    defer alloc.free(headers);
 
     // The probe bounds the connect: std.http.Client has no connect timeout of
     // its own, so a blackholed route would park this call for good.
     var req = probe.openProbed(&client, .POST, url, .{
         .headers = .{
             .authorization = .omit,
-            .content_type = .{ .override = "application/json" },
+            .content_type = if (provider.hasHeader(headers, "content-type")) .omit else .{ .override = "application/json" },
         },
-        .extra_headers = &extra,
+        .extra_headers = headers,
     }, opts.connect_timeout_ms) catch {
         if (interrupt.requested()) return error.Interrupted;
         diag.kind = .connection;
@@ -398,17 +412,15 @@ pub fn callStream(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag,
         .interface = .{ .buffer = sbuf, .vtable = &vtable },
     };
 
-    const extra = [_]std.http.Header{
-        .{ .name = "x-api-key", .value = opts.api_key },
-        .{ .name = "anthropic-version", .value = anthropic_version },
-    };
+    const headers = try requestHeaders(alloc, opts);
+    defer alloc.free(headers);
 
     var req = probe.openProbed(&client, .POST, url, .{
         .headers = .{
             .authorization = .omit,
-            .content_type = .{ .override = "application/json" },
+            .content_type = if (provider.hasHeader(headers, "content-type")) .omit else .{ .override = "application/json" },
         },
-        .extra_headers = &extra,
+        .extra_headers = headers,
     }, opts.connect_timeout_ms) catch {
         if (interrupt.requested()) return error.Interrupted;
         diag.kind = .connection;
@@ -603,4 +615,63 @@ test "zaif anthropic parses a non-streamed reply" {
     try std.testing.expectEqual(@as(u64, 12), reply.usage.input_tokens);
     try std.testing.expectEqual(@as(u64, 2), reply.usage.cached_tokens);
     try std.testing.expectEqual(@as(u64, 3), reply.usage.output_tokens);
+}
+
+test "anthropic Messages bodies use max_tokens and temperature when set" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const empty: std.json.Value = .{ .array = std.json.Array.init(a) };
+    const base: CallOpts = .{
+        .model = "claude-x",
+        .api_base = "http://x",
+        .api_key = "k",
+        .system = "sys",
+        .items = &empty,
+    };
+
+    const default_body = try buildBody(a, base, false);
+    const default_doc = try std.json.parseFromSliceLeaky(std.json.Value, a, default_body, .{});
+    try std.testing.expectEqual(@as(i64, 16000), default_doc.object.get("max_tokens").?.integer);
+    try std.testing.expect(default_doc.object.get("temperature") == null);
+
+    var with_options = base;
+    with_options.max_tokens = 2048;
+    with_options.temperature = 0.5;
+    for ([_]bool{ false, true }) |stream| {
+        const body = try buildBody(a, with_options, stream);
+        const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
+        try std.testing.expectEqual(@as(i64, 2048), doc.object.get("max_tokens").?.integer);
+        try std.testing.expectApproxEqAbs(@as(f64, 0.5), doc.object.get("temperature").?.float, 1e-9);
+    }
+}
+
+test "anthropic headers keep defaults and configured ones replace them" {
+    const alloc = std.testing.allocator;
+    const headers = try requestHeaders(alloc, .{
+        .model = "claude-x",
+        .api_base = "http://x",
+        .api_key = "k",
+        .system = "sys",
+        .items = undefined,
+        .extra_headers = &.{ "x-api-key: gateway-key", "X-Org: team" },
+    });
+    defer alloc.free(headers);
+
+    var api_key_count: usize = 0;
+    var version = false;
+    var org = false;
+    for (headers) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "x-api-key")) {
+            api_key_count += 1;
+            try std.testing.expectEqualStrings("gateway-key", h.value);
+        } else if (std.ascii.eqlIgnoreCase(h.name, "anthropic-version")) {
+            version = std.mem.eql(u8, h.value, anthropic_version);
+        } else if (std.ascii.eqlIgnoreCase(h.name, "x-org")) {
+            org = std.mem.eql(u8, h.value, "team");
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), api_key_count);
+    try std.testing.expect(version);
+    try std.testing.expect(org);
 }

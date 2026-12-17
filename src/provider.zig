@@ -62,9 +62,70 @@ pub const CallOpts = struct {
     system: []const u8,
     /// Transcript items (array of message objects), NOT including system.
     items: *const std.json.Value,
+    /// Sampling temperature (0..2); null omits the field.
+    temperature: ?f64 = null,
+    /// Response token budget; null omits it here and keeps the Anthropic
+    /// default in anthropic.zig.
+    max_tokens: ?u32 = null,
+    /// Request headers as configured, each "Name: value". Empty leaves the
+    /// provider's own headers alone.
+    extra_headers: []const []const u8 = &.{},
     /// Budget for the connect probe, in milliseconds.
     connect_timeout_ms: u64 = 30_000,
 };
+
+/// One configured request header parsed from "Name: value".
+pub const HeaderLine = struct { name: []const u8, value: []const u8 };
+
+fn isHeaderNameChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or switch (c) {
+        '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' => true,
+        else => false,
+    };
+}
+
+/// Parse one "Name: value" line. A line with no colon, an empty or non-token
+/// name, or a value carrying CR/LF/NUL is refused: a config file is untrusted
+/// input and must not be able to inject another header.
+pub fn parseHeaderLine(line: []const u8) ?HeaderLine {
+    const colon = std.mem.indexOfScalar(u8, line, ':') orelse return null;
+    const name = std.mem.trim(u8, line[0..colon], " \t");
+    if (name.len == 0) return null;
+    for (name) |c| {
+        if (!isHeaderNameChar(c)) return null;
+    }
+    const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
+    for (value) |c| {
+        if (c == '\r' or c == '\n' or c == 0) return null;
+    }
+    return .{ .name = name, .value = value };
+}
+
+/// The usable entries of Config.extra_headers as HTTP headers. Malformed
+/// lines are skipped at this boundary, so a typo cannot reach the wire.
+pub fn extraHeaders(alloc: std.mem.Allocator, lines: []const []const u8) ![]std.http.Header {
+    var headers: std.ArrayList(std.http.Header) = .empty;
+    errdefer headers.deinit(alloc);
+    for (lines) |line| {
+        const parsed = parseHeaderLine(line) orelse continue;
+        try headers.append(alloc, .{ .name = parsed.name, .value = parsed.value });
+    }
+    return headers.toOwnedSlice(alloc);
+}
+
+pub fn hasHeader(headers: []const std.http.Header, name: []const u8) bool {
+    for (headers) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, name)) return true;
+    }
+    return false;
+}
+
+/// Sampling fields shared by both OpenAI chat bodies: omitted when unset so
+/// the provider's own default applies.
+fn putSampling(a: std.mem.Allocator, om: *std.json.ObjectMap, opts: CallOpts) !void {
+    if (opts.temperature) |t| try om.put(a, "temperature", .{ .float = t });
+    if (opts.max_tokens) |n| try om.put(a, "max_tokens", .{ .integer = @intCast(n) });
+}
 
 fn strValue(v: std.json.Value) []const u8 {
     return switch (v) {
@@ -124,6 +185,7 @@ fn buildBody(alloc: std.mem.Allocator, opts: CallOpts) ![]u8 {
     var body_om: std.json.ObjectMap = .{};
     try body_om.put(a, "model", .{ .string = opts.model });
     try body_om.put(a, "messages", .{ .array = messages });
+    try putSampling(a, &body_om, opts);
     var tools_arr = std.json.Array.init(a);
     try tools_arr.append(tools_val);
     try body_om.put(a, "tools", .{ .array = tools_arr });
@@ -141,8 +203,11 @@ pub fn call(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag) !Repl
     const body = try buildBody(alloc, opts);
     defer alloc.free(body);
 
+    const custom_headers = try extraHeaders(alloc, opts.extra_headers);
+    defer alloc.free(custom_headers);
+
     var auth_header: []const u8 = &.{};
-    if (opts.api_key.len > 0) auth_header = try std.fmt.allocPrint(alloc, "Bearer {s}", .{opts.api_key});
+    if (opts.api_key.len > 0 and !hasHeader(custom_headers, "authorization")) auth_header = try std.fmt.allocPrint(alloc, "Bearer {s}", .{opts.api_key});
     defer if (auth_header.len > 0) alloc.free(auth_header);
 
     var client: std.http.Client = .{ .allocator = alloc, .io = io };
@@ -153,8 +218,9 @@ pub fn call(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag) !Repl
     var req = probe.openProbed(&client, .POST, url, .{
         .headers = .{
             .authorization = if (auth_header.len > 0) .{ .override = auth_header } else .omit,
-            .content_type = .{ .override = "application/json" },
+            .content_type = if (hasHeader(custom_headers, "content-type")) .omit else .{ .override = "application/json" },
         },
+        .extra_headers = custom_headers,
     }, opts.connect_timeout_ms) catch {
         if (interrupt.requested()) return error.Interrupted;
         diag.kind = .connection;
@@ -374,8 +440,11 @@ pub fn callStream(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag,
 
     if (interrupt.requested()) return error.Interrupted;
 
+    const custom_headers = try extraHeaders(alloc, opts.extra_headers);
+    defer alloc.free(custom_headers);
+
     var auth_header: []const u8 = &.{};
-    if (opts.api_key.len > 0) auth_header = try std.fmt.allocPrint(alloc, "Bearer {s}", .{opts.api_key});
+    if (opts.api_key.len > 0 and !hasHeader(custom_headers, "authorization")) auth_header = try std.fmt.allocPrint(alloc, "Bearer {s}", .{opts.api_key});
     defer if (auth_header.len > 0) alloc.free(auth_header);
 
     var client: std.http.Client = .{ .allocator = alloc, .io = io };
@@ -398,8 +467,9 @@ pub fn callStream(alloc: std.mem.Allocator, io: Io, opts: CallOpts, diag: *Diag,
     var req = probe.openProbed(&client, .POST, url, .{
         .headers = .{
             .authorization = if (auth_header.len > 0) .{ .override = auth_header } else .omit,
-            .content_type = .{ .override = "application/json" },
+            .content_type = if (hasHeader(custom_headers, "content-type")) .omit else .{ .override = "application/json" },
         },
+        .extra_headers = custom_headers,
     }, opts.connect_timeout_ms) catch {
         if (interrupt.requested()) return error.Interrupted;
         diag.kind = .connection;
@@ -504,6 +574,7 @@ fn buildBodyStream(alloc: std.mem.Allocator, opts: CallOpts) ![]u8 {
     var body_om: std.json.ObjectMap = .{};
     try body_om.put(a, "model", .{ .string = opts.model });
     try body_om.put(a, "messages", .{ .array = messages });
+    try putSampling(a, &body_om, opts);
     var tools_arr = std.json.Array.init(a);
     try tools_arr.append(tools_val);
     try body_om.put(a, "tools", .{ .array = tools_arr });
@@ -686,4 +757,54 @@ test "a negative token count reads as zero, not a trap" {
     try std.testing.expectEqual(@as(u64, 120), usageCount(.{ .integer = 120 }));
     try std.testing.expectEqual(@as(u64, 0), usageCount(.{ .float = 1.5 }));
     try std.testing.expectEqual(@as(u64, 0), usageCount(.{ .string = "12" }));
+}
+
+test "OpenAI chat bodies carry sampling options only when they are set" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const empty: std.json.Value = .{ .array = std.json.Array.init(a) };
+    const base: CallOpts = .{
+        .model = "m",
+        .api_base = "http://x/v1",
+        .api_key = "",
+        .system = "sys",
+        .items = &empty,
+    };
+
+    var with_options = base;
+    with_options.temperature = 0.25;
+    with_options.max_tokens = 512;
+    for ([_][]const u8{ try buildBody(a, with_options), try buildBodyStream(a, with_options) }) |body| {
+        const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
+        try std.testing.expectApproxEqAbs(@as(f64, 0.25), doc.object.get("temperature").?.float, 1e-9);
+        try std.testing.expectEqual(@as(i64, 512), doc.object.get("max_tokens").?.integer);
+    }
+
+    const bare = try buildBody(a, base);
+    const bare_doc = try std.json.parseFromSliceLeaky(std.json.Value, a, bare, .{});
+    try std.testing.expect(bare_doc.object.get("temperature") == null);
+    try std.testing.expect(bare_doc.object.get("max_tokens") == null);
+    // The rest of the OpenAI wire shape is unchanged by the options.
+    try std.testing.expectEqualStrings("m", bare_doc.object.get("model").?.string);
+    try std.testing.expectEqual(@as(usize, 1), bare_doc.object.get("tools").?.array.items.len);
+}
+
+test "configured extra headers parse as Name: value and malformed ones are dropped" {
+    const good = parseHeaderLine("X-Trace: abc").?;
+    try std.testing.expectEqualStrings("X-Trace", good.name);
+    try std.testing.expectEqualStrings("abc", good.value);
+    try std.testing.expectEqualStrings("Bearer t", parseHeaderLine("Authorization :  Bearer t ").?.value);
+    try std.testing.expect(parseHeaderLine("NoColon") == null);
+    try std.testing.expect(parseHeaderLine(": value") == null);
+    try std.testing.expect(parseHeaderLine("Bad Name: value") == null);
+    try std.testing.expect(parseHeaderLine("X-Trace: one\r\nEvil: two") == null);
+    try std.testing.expect(parseHeaderLine("X-Trace: one\nEvil: two") == null);
+
+    const alloc = std.testing.allocator;
+    const headers = try extraHeaders(alloc, &.{ "X-Trace: abc", "broken", "Authorization: Bearer t" });
+    defer alloc.free(headers);
+    try std.testing.expectEqual(@as(usize, 2), headers.len);
+    try std.testing.expect(hasHeader(headers, "authorization"));
+    try std.testing.expect(!hasHeader(headers, "x-missing"));
 }

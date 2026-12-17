@@ -44,6 +44,8 @@ Two layers, both run against the real `zaif` binary:
 | attach | a running REPL serves an owner-only socket; a second CLI attaches while the lock is held, sees the reply, sends a task; Ctrl+D detaches and the socket goes away on exit |
 | capabilities | `zaif capabilities`: the effective summary in text and `--json` (sandbox none, workdir, limits, env filter, web channel, attach socket) |
 | release | `tools/release.sh` packages the named target with the binary and the three docs, passes ReleaseSafe/target/version to zig, and writes a matching `.sha256` |
+| provider-options | `temperature`, `max_tokens` and `extra_headers` reach the OpenAI chat and Anthropic Messages bodies; unset fields are omitted and Anthropic keeps its 16000 default |
+| tool-priming | one-line usage hints for installed built-ins and Makefile targets / package.json scripts reach the prompt, are identical across a run, and `tool_profile: off` hides them |
 
 Requirements: `python3`, and a built binary at `zig-out/bin/zaif`
 (`make ai-smoke` builds it). Scratch state goes to a temp directory and is

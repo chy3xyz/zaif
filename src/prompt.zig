@@ -61,6 +61,158 @@ pub fn detectTools(alloc: std.mem.Allocator, io: Io, extra: []const []const u8) 
     return try aw.toOwnedSlice();
 }
 
+/// One-line invocation hints for the well known tools that are installed. The
+/// list above says a command exists; this says the form that saves the model
+/// from guessing (or from using grep -R when rg is there). Built once per run
+/// and filtered by PATH, so it stays in the cached prefix.
+const builtin_tool_hints = [_]struct { name: []const u8, hint: []const u8 }{
+    .{ .name = "rg", .hint = "`rg PATTERN .` searches text" },
+    .{ .name = "fd", .hint = "`fd NAME .` finds files" },
+    .{ .name = "jq", .hint = "`jq 'EXPR' FILE` filters JSON" },
+    .{ .name = "git", .hint = "`git status` and `git diff` show changes" },
+    .{ .name = "python3", .hint = "`python3 - <<'PY'` runs a script" },
+    .{ .name = "curl", .hint = "`curl -fsSL URL` fetches a URL" },
+};
+
+/// The hints paragraph for whichever of those commands are on PATH, an empty
+/// string when none are. Kept to one line so the prompt stays cheap.
+pub fn builtinToolHints(alloc: std.mem.Allocator, io: Io) ![]const u8 {
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    errdefer aw.deinit();
+    var count: usize = 0;
+    for (builtin_tool_hints) |entry| {
+        if (!toolOnPath(alloc, io, entry.name)) continue;
+        if (count == 0) try aw.writer.writeAll("\nUsage hints for the tools above: ") else try aw.writer.writeAll("; ");
+        try aw.writer.writeAll(entry.hint);
+        count += 1;
+    }
+    if (count == 0) {
+        aw.deinit();
+        return alloc.dupe(u8, "");
+    }
+    try aw.writer.writeAll(". Use these forms when they save a turn.\n");
+    return aw.toOwnedSlice();
+}
+
+/// How many project commands the prompt may name. Like every prompt line this
+/// is paid for on each request, so a huge Makefile cannot bloat it.
+pub const max_project_commands: usize = 12;
+
+fn commandNameOk(name: []const u8) bool {
+    if (name.len == 0 or name.len > 40) return false;
+    if (name[0] == '.' or name[0] == '-') return false;
+    for (name) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.' or c == '/')) return false;
+    }
+    return true;
+}
+
+fn appendProjectCommand(alloc: std.mem.Allocator, out: *std.ArrayList([]const u8), prefix: []const u8, name: []const u8) !void {
+    if (!commandNameOk(name)) return;
+    const full = try std.fmt.allocPrint(alloc, "{s}{s}", .{ prefix, name });
+    errdefer alloc.free(full);
+    for (out.items) |existing| {
+        if (std.mem.eql(u8, existing, full)) {
+            alloc.free(full);
+            return;
+        }
+    }
+    try out.append(alloc, full);
+}
+
+/// Targets from a Makefile: the token before the colon on a rule line,
+/// skipping recipes, comments, assignments and pattern or special targets.
+fn collectMakeTargets(alloc: std.mem.Allocator, text: []const u8, out: *std.ArrayList([]const u8)) !void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        if (out.items.len >= max_project_commands) return;
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0 or line[0] == '\t' or line[0] == ' ' or line[0] == '#') continue;
+        const hash = std.mem.indexOfScalar(u8, line, '#') orelse line.len;
+        const clause = std.mem.trim(u8, line[0..hash], " \t");
+        const colon = std.mem.indexOfScalar(u8, clause, ':') orelse continue;
+        if (colon == 0) continue;
+        if (colon + 1 < clause.len and clause[colon + 1] == '=') continue; // VAR := value
+        const lhs = clause[0..colon];
+        if (std.mem.indexOfScalar(u8, lhs, '=') != null) continue; // VAR := or = assignment
+        var names = std.mem.tokenizeAny(u8, lhs, " \t");
+        while (names.next()) |name| {
+            try appendProjectCommand(alloc, out, "make ", name);
+            if (out.items.len >= max_project_commands) return;
+        }
+    }
+}
+
+/// The keys of package.json's "scripts" object, sorted so the prompt does not
+/// depend on JSON member order. A malformed file contributes nothing.
+fn collectPackageScripts(alloc: std.mem.Allocator, text: []const u8, out: *std.ArrayList([]const u8)) !void {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const root = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{}) catch return;
+    if (root != .object) return;
+    const scripts = root.object.get("scripts") orelse return;
+    if (scripts != .object) return;
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(alloc);
+    for (scripts.object.keys()) |key| try names.append(alloc, key);
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+    for (names.items) |name| {
+        if (out.items.len >= max_project_commands) return;
+        try appendProjectCommand(alloc, out, "npm run ", name);
+    }
+}
+
+/// The commands a project already names: Makefile targets and package.json
+/// scripts in the workdir. One short line, or an empty string when neither
+/// exists. Built once per run so it stays in the cached prompt prefix.
+pub fn projectCommandsNote(alloc: std.mem.Allocator, io: Io, workdir: []const u8) ![]const u8 {
+    var commands: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (commands.items) |c| alloc.free(c);
+        commands.deinit(alloc);
+    }
+
+    for ([_][]const u8{ "Makefile", "makefile", "GNUmakefile" }) |name| {
+        const path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ workdir, name });
+        defer alloc.free(path);
+        const text = Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(256 * 1024)) catch null;
+        if (text) |t| {
+            defer alloc.free(t);
+            try collectMakeTargets(alloc, t, &commands);
+            break;
+        }
+    }
+    {
+        const path = try std.fmt.allocPrint(alloc, "{s}/package.json", .{workdir});
+        defer alloc.free(path);
+        const text = Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(1024 * 1024)) catch null;
+        if (text) |t| {
+            defer alloc.free(t);
+            try collectPackageScripts(alloc, t, &commands);
+        }
+    }
+    return renderProjectCommands(alloc, commands.items);
+}
+
+/// The project-commands line for the given command words (already prefixed).
+pub fn renderProjectCommands(alloc: std.mem.Allocator, commands: []const []const u8) ![]const u8 {
+    if (commands.len == 0) return alloc.dupe(u8, "");
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    errdefer aw.deinit();
+    try aw.writer.writeAll("\nProject commands in this workdir: ");
+    const shown = @min(commands.len, max_project_commands);
+    for (commands[0..shown], 0..) |command, i| {
+        if (i > 0) try aw.writer.writeAll(", ");
+        try aw.writer.writeAll(command);
+    }
+    try aw.writer.writeAll(". Use one of these when it fits the task.\n");
+    return aw.toOwnedSlice();
+}
+
 /// Appended to a tool result once the model has failed twice in a row.
 pub fn buildEscalationNote(alloc: std.mem.Allocator, io: Io, extra: []const []const u8) ![]const u8 {
     for (extra) |entry| {
@@ -369,6 +521,78 @@ test "auto profile nudges cheap models only" {
     try std.testing.expectEqual(ToolProfile.minimal, resolveProfile(.{ .model = "claude-opus-4" }));
     try std.testing.expectEqual(ToolProfile.minimal, resolveProfile(.{ .model = "who-knows" }));
     try std.testing.expectEqual(ToolProfile.off, resolveProfile(.{ .tool_profile = "off" }));
+}
+
+test "builtin tool hints cover each advertised tool in one short line" {
+    var total: usize = 0;
+    for (builtin_tool_hints) |entry| {
+        try std.testing.expect(entry.hint.len > 0 and entry.hint.len < 80);
+        try std.testing.expect(std.mem.indexOf(u8, entry.hint, entry.name) != null);
+        total += entry.hint.len;
+    }
+    // All six hints together stay a single small paragraph, not a manual.
+    try std.testing.expect(total < 300);
+}
+
+test "project command parsing picks make targets and package scripts only" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.ArrayList([]const u8) = .empty;
+    defer out.deinit(a);
+
+    const makefile =
+        "CC := cc\n" ++
+        ".PHONY: build test\n" ++
+        "build: main.o\n\ttouch build\n" ++
+        "test: build\n\t./run-tests\n" ++
+        "clean:\n\trm -rf out\n" ++
+        "%.o: %.c\n" ++
+        "foo$(BAR): x\n" ++
+        "VERSION = 1.2\n";
+    try collectMakeTargets(a, makefile, &out);
+    try std.testing.expectEqual(@as(usize, 3), out.items.len);
+    try std.testing.expectEqualStrings("make build", out.items[0]);
+    try std.testing.expectEqualStrings("make test", out.items[1]);
+    try std.testing.expectEqualStrings("make clean", out.items[2]);
+
+    try collectPackageScripts(a, "{\"scripts\":{\"dev\":\"vite\",\"build\":\"tsc\",\"bad name\":\"x\"}}", &out);
+    try std.testing.expectEqual(@as(usize, 5), out.items.len);
+    try std.testing.expectEqualStrings("npm run build", out.items[3]);
+    try std.testing.expectEqualStrings("npm run dev", out.items[4]);
+
+    // A malformed package.json, or one without scripts, contributes nothing.
+    var bad: std.ArrayList([]const u8) = .empty;
+    defer bad.deinit(a);
+    try collectPackageScripts(a, "{not json", &bad);
+    try collectPackageScripts(a, "{\"name\":\"x\"}", &bad);
+    try std.testing.expectEqual(@as(usize, 0), bad.items.len);
+}
+
+test "projectCommandsNote reads a Makefile and package.json and is empty without them" {
+    const gpa = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const dir = ".zig-cache/zaif-project-commands";
+    std.Io.Dir.cwd().createDirPath(io, dir) catch {};
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = dir ++ "/Makefile", .data = "build:\n\techo build\ntest:\n\techo test\n" }) catch {};
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = dir ++ "/package.json", .data = "{\"scripts\":{\"lint\":\"eslint .\",\"dev\":\"vite\"}}" }) catch {};
+
+    const note = try projectCommandsNote(gpa, io, dir);
+    defer gpa.free(note);
+    try std.testing.expect(std.mem.indexOf(u8, note, "make build") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "make test") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "npm run dev") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "npm run lint") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "Project commands in this workdir") != null);
+    try std.testing.expect(note.len < 400);
+
+    const missing = try projectCommandsNote(gpa, io, dir ++ "/nope");
+    defer gpa.free(missing);
+    try std.testing.expectEqualStrings("", missing);
+
+    const rendered = try renderProjectCommands(gpa, &.{});
+    defer gpa.free(rendered);
+    try std.testing.expectEqualStrings("", rendered);
 }
 
 test "the zcli notes point at the guide, the tree and the scaffolder" {

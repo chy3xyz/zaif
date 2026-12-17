@@ -205,6 +205,14 @@ exact-replace command (only when one is installed), so a model that is already
 struggling hears about the tool and a run that is going well never does.
 `"escalate": false` turns that off.
 
+The tool paragraph also carries one-line usage hints for the built-in commands
+that are really on `PATH` (`rg PATTERN .`, `fd NAME .`, `jq 'EXPR' FILE`,
+`git status`/`git diff`, `python3 - <<'PY'`, `curl -fsSL URL`), and names the
+commands the workdir itself already defines: up to 12 `make <target>` entries
+from a `Makefile` and `npm run <script>` entries from `package.json` (sorted,
+deduplicated, names only). Both are built once per run, so they stay in the
+cached prefix; `tool_profile: "off"` hides them together with the list.
+
 ### Export and import
 
 `zaif export --session NAME -o FILE` writes one session to a tar.gz archive
@@ -357,6 +365,13 @@ Memory stays plain files on disk, readable and portable.
   without a new zaif release.
 - `tool_profile` controls how aggressively those tools are described
   (`auto`, `off`, `minimal`, `full`).
+- When a built-in command is on `PATH`, the same paragraph carries a one-line
+  usage hint: `rg PATTERN .`, `fd NAME .`, `jq 'EXPR' FILE`,
+  `git status`/`git diff`, `python3 - <<'PY'`, `curl -fsSL URL`. The workdir's
+  own commands are named too: up to 12 `make <target>` entries from a
+  `Makefile` and `npm run <script>` entries from `package.json`. Both are built
+  once per run, so they stay in the cached prefix; `tool_profile: "off"` hides
+  them with the list.
 - The `zedit` prototype in `tools/ai-tools/` is a small companion command
   the agent can call through bash: exact text replacement without dumping
   whole files through the model.
@@ -422,6 +437,9 @@ directory (see above), field by field.
 | `provider` | `openai-chat` | `openai-chat` or `anthropic` |
 | `api_base` | OpenAI | Chat-completions or Messages base URL |
 | `api_key_env` | `OPENAI_API_KEY` | Variable holding the key |
+| `temperature` | unset (`null`) | Sampling temperature 0..2; the field is omitted when unset so the provider default applies |
+| `max_tokens` | unset (`null`) | Response token budget; omitted for OpenAI chat, Anthropic keeps its 16000 default when unset |
+| `extra_headers` | `[]` | Extra request headers as `Name: value` strings for gateways or custom auth; a configured name replaces the matching default header |
 | `workdir` | current directory | Where the bash tool runs |
 | `bash_timeout_s` | `120` | Per-command timeout; the process group is killed |
 | `tool_output_max_chars` | `40000` | Tool output cap before the middle is cut |
@@ -648,6 +666,16 @@ back to buffered mode otherwise. A streaming request rejected with 4xx/5xx
 falls back automatically; a mid-stream rejection surfaces as an error and the
 turn is retried buffered.
 
+Three optional provider fields in the session config tune the request:
+`temperature` (0..2), `max_tokens` and `extra_headers`. `temperature` and
+`max_tokens` are omitted from the OpenAI chat body when unset, so the
+provider's default applies; Anthropic requires a budget and keeps its own
+16000 default unless `max_tokens` is set. `extra_headers` is a list of
+`"Name: value"` strings added to either provider's request headers (for
+example `"X-Trace: on"` or `"Authorization: Bearer gateway-token"`); a header
+whose name matches a default replaces it instead of being sent twice. Malformed
+lines (no colon, a non-token name, a line break in the value) are dropped.
+
 Set `prices_usd_per_mtok` to `[input, cached input, output]` USD per million
 tokens for a model the built-in table does not know; a 0 in the first slot
 means the price is not known, so cost stays `n/a`.
@@ -762,7 +790,11 @@ a backup, and a matching transcript sha; `--dry-run` and `--check` write
 nothing; the migrated session still lists and continues), and memory recall
 (`zaif recall`: case-insensitive AND terms, ranking, `--json`, `--limit`,
 session-filtered life log, the facet shared store, bounded snippets, and the
-prompt hint).
+prompt hint). The provider options and tool priming have their own cases:
+`temperature`, `max_tokens` and `extra_headers` reach both wire shapes and stay
+omitted when unset, and the prompt carries usage hints plus the workdir's
+Makefile targets and package.json scripts, stable across a run, while
+`tool_profile: "off"` hides them.
 
 `make scenarios` (`tools/scenarios/run.py`) strings the tested features into
 short stories: a first day, two facets over one memory store, migrating an old
