@@ -11,7 +11,7 @@ const persona = @import("persona.zig");
 const memory = @import("memory.zig");
 const lifelog = @import("lifelog.zig");
 
-const version = "0.3.2";
+const version = "0.3.3";
 
 const Args = struct {
     prompt: ?[]const u8 = null,
