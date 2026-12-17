@@ -9,6 +9,7 @@ const web = @import("web/cli.zig");
 const skills = @import("skills.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
+const recall = @import("recall.zig");
 const lifelog = @import("lifelog.zig");
 const registry = @import("registry.zig");
 const facet = @import("facet.zig");
@@ -34,6 +35,8 @@ const Args = struct {
     skills_check: bool = false,
     persona: bool = false,
     memory: bool = false,
+    recall: bool = false,
+    recall_terms: std.ArrayListUnmanaged([]const u8) = .empty,
     facet: bool = false,
     facet_action: ?[]const u8 = null,
     facet_name: ?[]const u8 = null,
@@ -109,6 +112,12 @@ pub fn parseArgs(
     var i: usize = 0;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
+        // Everything after `recall` that is not an option is a query word, even
+        // when it happens to spell another subcommand ("log", "web", ...).
+        if (args.recall and arg.len > 0 and arg[0] != '-') {
+            args.recall_terms.append(alloc, arg) catch return error.OutOfMemory;
+            continue;
+        }
         if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--prompt")) {
             args.prompt = try optionValue(argv, &i, "--prompt", failure);
         } else if (std.mem.eql(u8, arg, "--session")) {
@@ -143,6 +152,8 @@ pub fn parseArgs(
             args.persona = true;
         } else if (std.mem.eql(u8, arg, "memory")) {
             args.memory = true;
+        } else if (std.mem.eql(u8, arg, "recall")) {
+            args.recall = true;
         } else if (std.mem.eql(u8, arg, "facet")) {
             args.facet = true;
         } else if (args.facet and args.facet_action == null and
@@ -410,6 +421,21 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         std.process.exit(code);
     }
 
+    if (args.recall) {
+        const query = std.mem.join(alloc, " ", args.recall_terms.items) catch return error.OutOfMemory;
+        defer alloc.free(query);
+        const code = recall.run(alloc, io, .{
+            .query = query,
+            .session = args.session,
+            .json = args.json,
+            .limit = args.log_limit,
+        }) catch |err| {
+            std.debug.print("zaif recall: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
     if (args.skills) {
         const code = skills.run(alloc, io, .{
             .session = if (args.session.len > 0 and !std.mem.eql(u8, args.session, "default")) args.session else if (args.session_explicit) args.session else null,
@@ -519,6 +545,8 @@ fn printHelp() void {
         \\                               show the long-term memory index a run would read
         \\  zaif memory --init [--session NAME]
         \\                               write a starter memory index for that session
+        \\  zaif recall QUERY [--json] [--limit N] [--session NAME]
+        \\                               search memory, notes, transcript, life log and results
         \\  zaif facet list [--json] [--session NAME]
         \\                               list the persona facets in <AI root>/facets
         \\  zaif facet init NAME         write a starter facet file
@@ -570,6 +598,11 @@ fn printHelp() void {
         \\      --max-connections N  cap simultaneously open browsers (0 = no cap)
         \\      --terminal-cmd CMD  command run in the browser terminal
         \\                          (default: zaif --session NAME; split on spaces)
+        \\RECALL (zaif recall):
+        \\      QUERY              words that must all occur on one line (case-insensitive)
+        \\      --limit N          hits to print (default 10, 0 = up to 100)
+        \\      --session NAME     session whose memory and transcript to search
+        \\      --json             print [{{path, line, text, score}}]
         \\
         \\OPTIONS:
         \\  -p, --prompt TASK     The task; starts or continues a session
@@ -938,4 +971,26 @@ test "zaif main parses export and import" {
     defer bare.images.deinit(alloc);
     try std.testing.expect(bare.import_cmd);
     try std.testing.expect(bare.import_file == null);
+}
+
+test "zaif main parses recall terms, limit and session" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+    var args = try parseArgs(alloc, &.{ "recall", "terse", "answers", "--json", "--limit", "5", "--session", "dev" }, &failure);
+    defer args.images.deinit(alloc);
+    defer args.recall_terms.deinit(alloc);
+    try std.testing.expect(args.recall);
+    try std.testing.expectEqual(@as(usize, 2), args.recall_terms.items.len);
+    try std.testing.expectEqualStrings("terse", args.recall_terms.items[0]);
+    try std.testing.expectEqualStrings("answers", args.recall_terms.items[1]);
+    try std.testing.expect(args.json);
+    try std.testing.expectEqual(@as(?u32, 5), args.log_limit);
+    try std.testing.expectEqualStrings("dev", args.session);
+
+    // A query word that is also a subcommand is still a query word.
+    var word = try parseArgs(alloc, &.{ "recall", "log", "--limit", "2" }, &failure);
+    defer word.images.deinit(alloc);
+    defer word.recall_terms.deinit(alloc);
+    try std.testing.expect(word.recall and !word.log);
+    try std.testing.expectEqualStrings("log", word.recall_terms.items[0]);
 }

@@ -27,6 +27,7 @@ explains how to change it without breaking what is already there.
 | `src/persona.zig` | the persona file: path resolution, loading and clipping, and `zaif persona` |
 | `src/facet.zig` | persona facets: `<root>/facets/<name>.md` name validation, path, listing, and `zaif facet list/init/use`; `--facet` and REPL `/facet` switching use the same helpers |
 | `src/memory.zig` | the long-term memory index: `memory/index.md`, note listing, and `zaif memory` |
+| `src/recall.zig` | `zaif recall`: bounded, ranked line search across the memory index and notes, transcript, life log, result.md, persona and skills |
 | `src/lifelog.zig` | the life log: one JSON line per finished task in `<root>/life.log`, and `zaif log` |
 | `src/registry.zig` | the command registry: which shell commands succeeded across runs (`<root>/command-registry.json`), the prompt note and `zaif commands` |
 | `src/zcli.zig` | the zcli bridge: zcli on PATH and whether the workdir is a zcli project |

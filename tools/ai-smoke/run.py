@@ -32,6 +32,7 @@ testing kept regressing:
   probe      a request to an unreachable endpoint fails inside the connect budget
   persona    the session persona.md reaches the system prompt; persona_file overrides it
   memory     the memory index and its notes reach the prompt; memory_dir overrides it
+  recall     zaif recall: ranked line snippets across memory, notes, transcript, life log and result.md
   facet      a named persona facet replaces persona.md and shares one memory store
   facet-switch  --facet overrides one run only; REPL /facet switches, persists and rebuilds the prompt
   log        the life log: one JSON line per finished task and `zaif log`
@@ -2672,6 +2673,106 @@ def case_release(root):
           line == "%s  %s" % (digest, os.path.basename(archive)), line[:200])
     return None
 
+def case_recall(root):
+    """zaif recall: ranked snippets over memory, notes, transcript, life log and result.md."""
+    print("recall")
+    env = Env(root, "rc")
+    env.ai = os.path.join(root, "ai-recall")
+    env.dir = os.path.join(env.ai, "rc")
+    os.makedirs(env.dir, exist_ok=True)
+    work = os.path.join(root, "work-recall")
+    os.makedirs(work, exist_ok=True)
+    _, port, log = start_server(root, "recall", [{"kind": "text", "text": "Remembered: the xyzzy codeword is stored."}])
+    env.shared_config(port)
+
+    mem = os.path.join(env.dir, "memory")
+    os.makedirs(mem, exist_ok=True)
+    with open(os.path.join(mem, "index.md"), "w") as f:
+        f.write("# Memory index\n- the xyzzy protocol is in xyzzy.md\n")
+    with open(os.path.join(mem, "xyzzy.md"), "w") as f:
+        f.write("first line\nremember the xyzzy protocol\n")
+
+    proc = env.run("Please store the xyzzy codeword for recall.", work)
+    check("the recall session run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    sys_prompt = system_text(requests_of(log)[-1]["body"])
+    check("the memory prompt block names zaif recall",
+          "zaif recall <words>" in sys_prompt and
+          "searches your memory, notes, transcript and life log" in sys_prompt,
+          sys_prompt[-400:])
+
+    res = env.cli("recall", "xyzzy", "--json", "--session", env.session)
+    check("zaif recall --json exits 0", res.returncode == 0, res.stderr[-300:])
+    try:
+        doc = json.loads(res.stdout)
+    except ValueError:
+        doc = []
+    check("zaif recall --json is a list of hits", isinstance(doc, list) and len(doc) >= 5, res.stdout[:300])
+    check("every hit carries path, line, text and score",
+          all(isinstance(h, dict) and {"path", "line", "text", "score"} <= set(h)
+              and isinstance(h["line"], int) and h["line"] >= 1
+              and isinstance(h["score"], int) and h["score"] > 0
+              and "xyzzy" in h["text"].lower() and len(h["text"]) <= 240
+              for h in doc), json.dumps(doc)[:300])
+    names = [os.path.relpath(h["path"], env.ai) for h in doc]
+    for wanted in ("rc/memory/index.md", "rc/memory/xyzzy.md", "rc/transcript.json",
+                   "rc/log/result.md", "life.log"):
+        check("zaif recall finds %s" % wanted, wanted in names, str(names)[:300])
+    line_ok = True
+    for h in doc:
+        with open(h["path"]) as f:
+            lines = f.read().splitlines()
+        if h["line"] > len(lines) or "xyzzy" not in lines[h["line"] - 1].lower():
+            line_ok = False
+    check("hit lines point at the matching line in the file", line_ok, json.dumps(doc)[:300])
+    scores = [h["score"] for h in doc]
+    check("hits are ranked by a descending score", scores == sorted(scores, reverse=True), str(scores)[:200])
+
+    upper = json.loads(env.cli("recall", "XYZZY", "--json", "--session", env.session).stdout)
+    check("the search is case-insensitive", len(upper) == len(doc), (len(upper), len(doc)))
+    none = json.loads(env.cli("recall", "xyzzy hallmark", "--json", "--session", env.session).stdout)
+    check("all query words must occur on a line", none == [], str(none)[:200])
+    one = json.loads(env.cli("recall", "xyzzy", "--json", "--limit", "1", "--session", env.session).stdout)
+    check("--limit caps the hits", len(one) == 1 and one[0]["score"] == doc[0]["score"], str(one)[:200])
+    text = env.cli("recall", "xyzzy", "--session", env.session).stdout
+    check("the text form shows path:line and the snippet",
+          "transcript.json:" in text and "xyzzy" in text and "(score " in text, text[:200])
+    bare = env.cli("recall", "no-such-recall-word", "--session", env.session)
+    check("a search with no match says so and exits 0",
+          bare.returncode == 0 and "no matches" in bare.stdout, bare.stdout[:200])
+
+    # A life.log line belongs to the session it names.
+    with open(os.path.join(env.ai, "life.log"), "a") as f:
+        f.write(json.dumps({"ts": "2026-01-01T00:00:00Z", "session": "other-rc",
+                            "task": "foreignneedle in another life"}) + "\n")
+    other = json.loads(env.cli("recall", "foreignneedle", "--json", "--session", env.session).stdout)
+    check("--session keeps another session's life log out", other == [], str(other)[:200])
+    foreign = json.loads(env.cli("recall", "foreignneedle", "--json", "--session", "other-rc").stdout)
+    check("another session sees its own life log entry",
+          len(foreign) == 1 and foreign[0]["path"].endswith("life.log"), str(foreign)[:200])
+
+    # A long line is clipped to a bounded snippet that still contains the match.
+    with open(os.path.join(mem, "xyzzy.md"), "a") as f:
+        f.write("x" * 500 + " longneedle " + "y" * 500 + "\n")
+    clipped = json.loads(env.cli("recall", "longneedle", "--json", "--session", env.session).stdout)
+    check("a long line becomes one bounded snippet",
+          len(clipped) == 1 and len(clipped[0]["text"]) <= 240 and "longneedle" in clipped[0]["text"],
+          str(clipped)[:300])
+
+    # A facet reads the shared <AI root>/memory store.
+    shared = os.path.join(env.ai, "memory")
+    os.makedirs(shared, exist_ok=True)
+    with open(os.path.join(shared, "index.md"), "w") as f:
+        f.write("- sharedfacetneedle from the shared store\n")
+    env.config(facet="engineer")
+    fdoc = json.loads(env.cli("recall", "sharedfacetneedle", "--json", "--session", env.session).stdout)
+    check("a facet session recalls the shared memory store",
+          len(fdoc) == 1 and fdoc[0]["path"].endswith(os.path.join("memory", "index.md")), str(fdoc)[:200])
+
+    bad = env.cli("recall", "x", "--session", "../escape")
+    check("an invalid session name is refused with exit 2", bad.returncode == 2, str(bad.returncode))
+    return None
+
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -2709,6 +2810,7 @@ CASES = {
     "probe": case_probe,
     "persona": case_persona,
     "memory": case_memory,
+    "recall": case_recall,
     "facet": case_facet,
     "facet-switch": case_facet_switch,
     "log": case_log,

@@ -47,6 +47,13 @@ it, and the REPL's `/facet [NAME]` switches the session mid-conversation
 The life log (`<root>/life.log`) records what was done, for which project,
 with which outcome: one JSON line per finished task.
 
+`zaif recall QUERY [--json] [--limit N] [--session NAME]` makes that store
+searchable without opening files: a bounded, case-insensitive AND search across
+the memory index and notes (the shared store for a facet session), the
+transcript, the life log and result.md, with a short prompt hint so the model
+can look things up before rereading whole files. Hits are ranked snippets with
+their path and line.
+
 Memory is plain files on disk, owner-only, because a person's agent should be
 inspectable and portable, not locked in a database.
 
@@ -129,3 +136,9 @@ The agent should be able to grow its own command surface:
    tar.gz of a session (or of every session with `--all`) with a manifest,
    and `zaif import` restores it on another machine under the same name or
    a new one, without the machine-local locks, sockets and backups.
+
+7. **1.2 (in progress)** — memory recall: `zaif recall QUERY [--json] [--limit
+   N] [--session NAME]` searches the memory index and notes, transcript, life
+   log, result.md, persona and skills line by line (case-insensitive, all terms
+   must match), ranked by occurrences and recency, with bounded snippets and
+   the JSON shape `{path,line,text,score}`.

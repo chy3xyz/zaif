@@ -41,7 +41,7 @@ the agent may do.
 | --- | --- | --- |
 | Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal | host integration beyond zeg (panes, mobile web) |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images | more provider options, richer tool priming |
-| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md`, `instruction`, `zaif export` / `zaif import` session archives | memory search, richer recall |
+| Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md`, `zaif recall` search over memory, notes, transcript and life log, `instruction`, `zaif export` / `zaif import` session archives | richer recall |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry | safer capability boundaries |
 
 ## Install
@@ -121,6 +121,7 @@ zaif --stats                             # spend across sessions
 | `zaif persona --init [--session NAME]` | Write a starter `persona.md` for that session |
 | `zaif memory [--json] [--session NAME]` | The long-term memory index a run would read, and its notes |
 | `zaif memory --init [--session NAME]` | Write a starter `memory/index.md` for that session |
+| `zaif recall QUERY [--json] [--limit N] [--session NAME]` | Ranked snippets from memory, notes, transcript, life log, result.md, persona and skills |
 | `zaif facet list [--json] [--session NAME]` | The named persona facets, their files and first lines |
 | `zaif facet init NAME [--session NAME]` | Write a starter facet file |
 | `zaif facet use NAME [--session NAME]` | Make that session use the facet (one shared memory store) |
@@ -243,6 +244,16 @@ Current mechanics:
   points to one. `zaif memory [--session NAME] [--json]` shows the index and
   the notes. `memory_dir` shares one store between sessions (relative to the
   AI directory root); `memory_max_chars` (default 4000) clips a long index.
+- **Recall.** `zaif recall QUERY [--limit N] [--session NAME]` searches the
+  session's memory index and notes (the shared store when a facet is set),
+  `transcript.json`, its `life.log` entries, `log/result.md`, the persona
+  document and the skills files. Terms are case-insensitive substrings and
+  all must occur on the same line; hits are snippets (`path:line: text`)
+  ranked by occurrences and then recency. `--json` gives
+  `[{path,line,text,score}]`, `--limit N` caps the hits (default 10, 0 = up to
+  100), and reads are bounded (16 MB per file, 200 memory notes, 240-char
+  snippets). The `## Memory index` prompt block names the command so the
+  model can search before re-reading whole files.
 - `life.log` in the AI directory root is the life log: one JSON line per
   finished task — time, session, workdir, outcome, the task's first line, the
   per-task turn/token/cost delta and the model. `zaif log [--limit N]
@@ -414,7 +425,8 @@ not trust, and use a container or a separate account for untrusted work.
   sessions, SSE, providers).
 - `make smoke`: `tools/ai-smoke/run.py` drives the real binary against a
   scripted fake provider: tool round-trips, transcript, result.md, images,
-  Anthropic wire shape, budgets, locks, compaction and permissions.
+  Anthropic wire shape, budgets, locks, compaction, permissions and
+  `zaif recall`.
 - `make scenarios`: `tools/scenarios/run.py` tells short stories across the
   1.0 features: a first day, two facets over one memory store, migrating an
   old session, attaching a second terminal, `zaif capabilities` and the

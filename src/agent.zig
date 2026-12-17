@@ -2356,6 +2356,7 @@ test {
     _ = @import("skills.zig");
     _ = @import("persona.zig");
     _ = @import("memory.zig");
+    _ = @import("recall.zig");
     _ = @import("facet.zig");
     _ = @import("lifelog.zig");
     _ = @import("registry.zig");

@@ -117,7 +117,8 @@ pub fn renderBlock(alloc: std.mem.Allocator, dir: []const u8, note: ?Note, notes
     const w = &aw.writer;
     try w.writeAll("\n\n## Memory index\n\n");
     try w.writeAll(block_lead);
-    try w.print("\n\nDirectory: {s}\n", .{dir});
+    try w.writeAll("\n\n`zaif recall <words>` searches your memory, notes, transcript and life log; add --session NAME to search a session other than default.\n");
+    try w.print("\nDirectory: {s}\n", .{dir});
     if (notes.len > 0) {
         try w.writeAll("Notes:");
         for (notes[0..@min(notes.len, max_listed_notes)]) |n| try w.print(" {s}", .{n});

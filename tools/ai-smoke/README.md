@@ -34,6 +34,7 @@ Two layers, both run against the real `zaif` binary:
 | probe | a request to a blackholed address fails inside the connect budget instead of parking |
 | persona | `persona.md` and `persona_file` reach the system prompt; `zaif persona [--json] [--init]` |
 | memory | the memory index and its note names reach the prompt; `memory_dir` overrides; `zaif memory [--json] [--init]` |
+| recall | `zaif recall`: ranked snippets over memory, notes, transcript, life log and result.md; case-insensitive AND terms, `--json`, `--limit`, `--session`, the shared facet store, bounded snippets |
 | facet | a named facet replaces `persona.md` in the prompt and shares `<ai>/memory`; `zaif facet list --json`, `init`, `use` |
 | facet-switch | `--facet NAME` overrides one run only and is not saved; REPL `/facet [NAME]` prints, persists and rebuilds the prompt (persona and shared memory) on the next turn; invalid or missing names change nothing |
 | log | the life log gets one JSON line per finished task; `zaif log [--json] [--limit] [--session]`; `life_log: false` stops it |

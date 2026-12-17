@@ -76,6 +76,7 @@ zaif persona [--json] [--session NAME]
 zaif persona --init [--session NAME]
 zaif memory [--json] [--session NAME]
 zaif memory --init [--session NAME]
+zaif recall QUERY [--json] [--limit N] [--session NAME]
 zaif facet list [--json] [--session NAME]
 zaif facet init NAME [--session NAME]
 zaif facet use NAME [--session NAME]
@@ -108,6 +109,7 @@ zaif import FILE [--session NAME] [--force] [--json]
 | `migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (see below) |
 | `export [--session NAME] [--all] [-o FILE]` | Write a session (or all sessions) to a tar.gz archive (see below) |
 | `import FILE [--session NAME] [--force]` | Restore an export archive; rename its one session or replace an existing one |
+| `recall QUERY [--json] [--limit N] [--session NAME]` | Search memory, notes, transcript, life log, result.md, persona and skills; ranked snippets with path and line (see "Recall" below) |
 
 With `-p` the agent runs to completion and exits. Without it the REPL starts:
 type a task per line; REPL commands:
@@ -320,6 +322,31 @@ moment you connect. If the socket is missing, the command exits 1 and says so.
   `state/transcript.last_good.json` is the last copy that parsed,
   `state/meta.json` tracks turns and spend, and `log/result.md` records what
   a run did and which files it changed.
+
+### Recall
+
+`zaif recall QUERY [--json] [--limit N] [--session NAME]` searches the files a
+session already remembers, line by line: the memory index and its note files
+(`memory_dir`, or `<AI root>/memory` for a facet session), `transcript.json`,
+the session's `life.log` entries, `log/result.md`, the persona document and
+the skills files a run would see. Words are split on whitespace; every word
+must occur on the same line, and the match is a case-insensitive substring.
+A hit is one snippet cut to 240 characters around the first matched word.
+
+Results print as `path:line: snippet  (score N)` best first. The score is
+`occurrences * 1000 + recency`: more occurrences always wins, and a small
+recency bonus (999 for the newest hit, down by one per second) breaks ties.
+`--json` prints `[{path,line,text,score}]` for a script. `--limit N` keeps the
+first N hits (default 10; 0 or anything above 100 means 100). `--session NAME`
+chooses the session directory (default `default`); `life.log` is shared by
+every session and is filtered to the entries whose `session` is that name.
+A missing source is simply no hit; no match prints `no matches for "..."` and
+still exits 0. An invalid session name or an empty query exits 2.
+
+Reads are bounded: a file over 16 MB is skipped with a note on stderr, at most
+200 memory note files are visited, and a snippet never exceeds 240 chars.
+The `## Memory index` prompt block names the command, so the model can search
+its own memory before reading whole files.
 
 Memory stays plain files on disk, readable and portable.
 
@@ -732,7 +759,10 @@ going away on exit), the capability summary (text and `--json`: sandbox
 none, workdir, limits, env filter, web channel, attach socket), and the
 session format and migration (an old-style transcript and meta gain version 1,
 a backup, and a matching transcript sha; `--dry-run` and `--check` write
-nothing; the migrated session still lists and continues).
+nothing; the migrated session still lists and continues), and memory recall
+(`zaif recall`: case-insensitive AND terms, ranking, `--json`, `--limit`,
+session-filtered life log, the facet shared store, bounded snippets, and the
+prompt hint).
 
 `make scenarios` (`tools/scenarios/run.py`) strings the tested features into
 short stories: a first day, two facets over one memory store, migrating an old
