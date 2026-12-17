@@ -122,6 +122,7 @@ zaif --stats                             # spend across sessions
 | `zaif log [--json] [--limit N] [--session NAME]` | The life log: one line per finished task |
 | `zaif attach --session NAME` | Attach another terminal to a running REPL (same output and input) |
 | `zaif capabilities [--session NAME] [--json]` | The effective capability summary of a session: workdir, limits, env filter, web channel, attach socket (sandbox: none) |
+| `zaif migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (version 1), with backups |
 | `zaif --rm NAME` | Delete a session |
 | `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
 | `zaif web --status` | Gateway address, per-session channel, attached browsers |
@@ -175,7 +176,7 @@ zaif requires zeg; any terminal works.
 Current mechanics:
 
 - `transcript.json` is the model's working memory, editable by the model for
-  compacting and recall; `last-good.json` keeps a known-good copy.
+  compacting and recall; `state/transcript.last_good.json` keeps a known-good copy.
 - `meta.json` tracks turns, tokens and spend; `result.md` records the outcome
   of a run and the files it changed.
 - `persona.md` in the session directory is the persona document: who you want
@@ -315,12 +316,22 @@ session:
 <root>/facets/<name>.md          a named persona facet (optional)
 <root>/memory/                   the shared memory store once facet is set
 <root>/<session>/transcript.json the model's transcript (editable by the model)
-<root>/<session>/meta.json       turn/spend counters
-<root>/<session>/state/          compaction state, locks, trimmed copies
-<root>/<session>/result.md       per-run result and changed-file summary
+<root>/<session>/state/meta.json  turn/spend counters and transcript hash
+<root>/<session>/state/          locks, last-good and trimmed copies, migration backups
+<root>/<session>/log/result.md   per-run result and changed-file summary
 <root>/config.json               shared config inherited by new sessions
 <root>/life.log                  the life log: one JSON line per finished task
 `@
+
+`transcript.json` and `state/meta.json` are versioned: both carry
+`"version": 1`. [docs/session-format.md](docs/session-format.md) is the
+contract: directory layout, item shapes, meta fields and the compatibility
+rules. Sessions written by 0.1 (no transcript version, meta version `"0.1"`)
+still load without migrating. `zaif migrate [--session NAME] [--dry-run]
+[--check]` upgrades them in place: it adds the version, normalises the meta
+version, updates the transcript hash and keeps an owner-only backup under
+`state/pre-migrate-*.bak`. It is idempotent; `--check` exits 1 when a session
+needs migrating.
 
 Files are created owner-only (`0600`, directories `0700`). A session lock
 keeps two zaif processes off the same transcript; `--rm` deletes the whole

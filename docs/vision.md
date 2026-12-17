@@ -101,13 +101,15 @@ The agent should be able to grow its own command surface:
    and `zaif attach --session NAME` connects a second terminal to the running
    REPL through an owner-only per-session Unix socket, the lock staying with
    the REPL.
-5. **1.0** — a documented capability model is shipped:
-   [capabilities.md](capabilities.md) is the authoritative account of the
-   bash tool's authority (the invoking user, no sandbox, no confirmation),
-   what enters the prompt and how far to trust it, the web gateway and the
-   attach socket, and every limit with where it is enforced; `zaif
-   capabilities [--session NAME] [--json]` prints a session's effective
-   summary. Packaging is shipped: tagged releases build ReleaseSafe archives
-   for macOS (arm64, x86_64) and Linux (x86_64, aarch64), with SHA-256
-   checksums, and `make dist` / `tools/release.sh` makes the same archive
-   locally. Still open: stable session format and migration tools.
+5. **1.0 (shipped)** — the session format is a versioned contract
+   ([session-format.md](session-format.md)): `transcript.json` and
+   `state/meta.json` carry format 1, older sessions still load, and
+   `zaif migrate` upgrades them with backups. The capability model is
+   [capabilities.md](capabilities.md): the bash tool's authority (the
+   invoking user, no sandbox, no confirmation), what enters the prompt and
+   how far to trust it, the web gateway and the attach socket, and every
+   limit with where it is enforced; `zaif capabilities [--session NAME]
+   [--json]` prints a session's effective summary. Packaging is shipped:
+   tagged releases build ReleaseSafe archives for macOS (arm64, x86_64) and
+   Linux (x86_64, aarch64), with SHA-256 checksums, and `make dist` /
+   `tools/release.sh` makes the same archive locally.

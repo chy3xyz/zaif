@@ -83,6 +83,7 @@ zaif log [--json] [--limit N] [--session NAME]
 zaif --rm NAME
 zaif attach --session NAME
 zaif capabilities [--json] [--session NAME]
+zaif migrate [--session NAME] [--dry-run] [--check]
 ```
 
 | Flag | Meaning |
@@ -99,6 +100,7 @@ zaif capabilities [--json] [--session NAME]
 | `--rm NAME` | Delete a session directory (refused while a run holds it) |
 | `attach --session NAME` | Attach another terminal to the running REPL (see below) |
 | `--stats` | Spend and token totals across every session in the AI directory |
+| `migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (see below) |
 
 With `-p` the agent runs to completion and exits. Without it the REPL starts:
 type a task per line; REPL commands:
@@ -116,9 +118,14 @@ type a task per line; REPL commands:
 ## Sessions and the transcript
 
 State lives in `<cache>/zaif/ai/<session>/`: `config.json` (provider, model,
-api_key_env, api_base) and `transcript.json` (`{"items": [...]}`, rewritten
-every turn). The model may edit its own transcript with the bash tool; edits
-are adopted after a sha256 comparison, keeping unsaved trailing turns.
+api_key_env, api_base), `transcript.json` (`{"version": 1, "items": [...]}`,
+rewritten every turn) and `state/meta.json` (counters and the transcript
+hash; both files are format version 1). The model may edit its own transcript
+with the bash tool; edits are adopted after a sha256 comparison, keeping
+unsaved trailing turns. Older sessions (no transcript version, meta
+`"version": "0.1"`) still load; `zaif migrate` upgrades them (see
+"Migrating session files" below). The full contract is
+[session-format.md](session-format.md).
 
 New sessions inherit the shared config at `<cache>/zaif/ai/config.json` when it
 exists, so a provider, model or key variable set once there applies to every
@@ -132,6 +139,28 @@ cost; `zaif --list --json` prints the same rows as a JSON array of
 that would rather not parse text. `zaif --rm NAME` deletes a whole session
 directory and exits 1 when a running agent holds its lock, so a removal can
 never race a run that is still writing into it.
+
+### Migrating session files
+
+The on-disk session format is versioned. Writers write `"version": 1` in
+`transcript.json` and `state/meta.json`; readers accept older forms (a
+transcript with no version field, the 0.1-era meta string `"0.1"`) and
+refuse a document from a newer format instead of rewriting it. The shapes
+and compatibility rules are in [session-format.md](session-format.md).
+
+`zaif migrate [--session NAME] [--dry-run] [--check]` upgrades sessions to
+format 1: it adds the missing transcript version, normalises the meta version
+to the integer 1, recomputes `meta.transcript_sha` after the transcript
+rewrite, and keeps every other field and transcript item. Before a file
+changes, its old bytes are copied to `state/pre-migrate-<ms>-transcript.bak`
+or `state/pre-migrate-<ms>-meta.bak`; the new file is written through a
+temporary name and renamed into place. A session whose lock is held by a
+running agent is skipped, and a session already at format 1 is not rewritten
+(running the command again is a no-op). Without `--session` every session
+under the AI root is visited. `--dry-run` prints what would change and writes
+nothing; `--check` also writes nothing and exits 1 when any session needs
+migration (0 when all are at format 1). A newer format or malformed document
+is refused and left untouched.
 The system prompt lists the commands the model may lean on: a fixed set of
 well known tools (`rg fd jq git python3 curl`) plus whatever
 `"extra_tools": ["mytool"]` names in the config, each one only when it
@@ -245,9 +274,9 @@ moment you connect. If the socket is missing, the command exits 1 and says so.
 - Sessions are identities. `zaif --session work` and `zaif --session home`
   keep separate transcripts, budgets, result files and persona files.
 - `transcript.json` is working memory (the model may compact or edit it),
-  `last-good.json` is the last copy that parsed, `meta.json` tracks turns
-  and spend, and `result.md` records what a run did and which files it
-  changed.
+  `state/transcript.last_good.json` is the last copy that parsed,
+  `state/meta.json` tracks turns and spend, and `log/result.md` records what
+  a run did and which files it changed.
 
 Memory stays plain files on disk, readable and portable.
 
@@ -628,8 +657,11 @@ address failing inside the connect budget, persona facets (a named facet
 replaces `persona.md` and shares one memory store; `zaif facet list/init/use`),
 and the attach socket (a running REPL, a second client that sees the reply and
 sends a task while the lock is held, owner-only permissions, and the socket
-going away on exit), and the capability summary (text and `--json`: sandbox
-none, workdir, limits, env filter, web channel, attach socket).
+going away on exit), the capability summary (text and `--json`: sandbox
+none, workdir, limits, env filter, web channel, attach socket), and the
+session format and migration (an old-style transcript and meta gain version 1,
+a backup, and a matching transcript sha; `--dry-run` and `--check` write
+nothing; the migrated session still lists and continues).
 
 For model capability rather than harness behaviour, `tools/ai-smoke/live.py`
 runs four graded tasks against a real provider (it spends tokens; see

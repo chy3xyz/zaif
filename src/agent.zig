@@ -252,6 +252,11 @@ fn loadTranscript(ag: *Agent) !void {
     defer ag.alloc.free(raw);
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{}) catch return error.BadTranscript;
     if (root != .object) return error.BadTranscript;
+    switch (session.classifyVersion(root.object)) {
+        .future => return error.UnsupportedSessionFormat,
+        .invalid => return error.BadTranscript,
+        else => {},
+    }
     const items_v = root.object.get("items") orelse return error.BadTranscript;
     if (items_v != .array) return error.BadTranscript;
     ag.items = items_v.array;
@@ -532,6 +537,7 @@ fn flushNotes(ag: *Agent, alloc: std.mem.Allocator, notes: *std.ArrayListUnmanag
 
 fn saveTranscript(ag: *Agent, alloc: std.mem.Allocator, io: Io) !void {
     var wrapper_om: std.json.ObjectMap = .{};
+    try wrapper_om.put(ag.ta.allocator(), "version", .{ .integer = session.format_version });
     try wrapper_om.put(ag.ta.allocator(), "items", .{ .array = ag.items });
     var aw: std.Io.Writer.Allocating = .init(alloc);
     defer aw.deinit();
@@ -570,6 +576,14 @@ fn adoptEditedTranscript(ag: *Agent, alloc: std.mem.Allocator, notes: *std.Array
         return;
     };
     if (root != .object) return;
+    switch (session.classifyVersion(root.object)) {
+        .future => {
+            stderrPrint("zaif: transcript.json edit is from a newer format; ignoring\n", .{});
+            return;
+        },
+        .invalid => return,
+        else => {},
+    }
     const items_v = root.object.get("items") orelse return;
     if (items_v != .array) return;
 
@@ -1649,7 +1663,13 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         .io = io,
         .paths = paths,
         .cfg = cfg,
-        .meta = try loadMeta(alloc, io, paths.meta),
+        .meta = loadMeta(alloc, io, paths.meta) catch |err| switch (err) {
+            error.UnsupportedSessionFormat => {
+                stderrPrint("zaif: state/meta.json is from a newer zaif (format version above {d}); refusing to touch session\n", .{session.format_version});
+                return 1;
+            },
+            else => return err,
+        },
         .items = undefined,
         .ta = ta,
     };
@@ -1660,6 +1680,10 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         error.FileNotFound => resumed = false,
         error.BadTranscript => {
             stderrPrint("zaif: transcript.json is malformed; refusing to touch session\n", .{});
+            return 1;
+        },
+        error.UnsupportedSessionFormat => {
+            stderrPrint("zaif: transcript.json is from a newer zaif (format version above {d}); refusing to touch session\n", .{session.format_version});
             return 1;
         },
         else => return err,
@@ -2148,4 +2172,5 @@ test {
     _ = @import("zcli.zig");
     _ = @import("attach.zig");
     _ = @import("capabilities.zig");
+    _ = @import("migrate.zig");
 }
