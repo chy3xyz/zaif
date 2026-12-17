@@ -31,7 +31,7 @@ use it.
 
 ## Status
 
-zaif is at 0.6.0. The 1.0 scope is shipped: the agent loop, the versioned
+zaif is at 0.7.0. The 1.0 scope is shipped: the agent loop, the versioned
 session format and migration, the persona file and facets, the shared memory
 index and life log, the self-extending CLI, a browser terminal, CLI attach,
 capability reporting and release archives. `docs/capabilities.md` says what
