@@ -85,6 +85,7 @@ zaif --stats                             # spend across sessions
 | `zaif facet use NAME [--session NAME]` | Make that session use the facet (one shared memory store) |
 | `zaif log [--json] [--limit N] [--session NAME]` | The life log: one line per finished task |
 | `zaif attach --session NAME` | Attach another terminal to a running REPL (same output and input) |
+| `zaif capabilities [--session NAME] [--json]` | The effective capability summary of a session: workdir, limits, env filter, web channel, attach socket (sandbox: none) |
 | `zaif --rm NAME` | Delete a session |
 | `zaif web --serve` | Run the browser gateway (see [docs/web.md](docs/web.md)) |
 | `zaif web --status` | Gateway address, per-session channel, attached browsers |
@@ -295,8 +296,13 @@ zeg-agent session directory to keep working with those sessions.
 zaif runs commands as your user with no sandbox and no confirmation prompt.
 `AGENTS.md`, the persona file and `instruction` reach the system prompt; the
 transcript stores command output, including anything secret a command printed.
-Read [docs/guide.md](docs/guide.md) before pointing it at code you do not
-trust, and use a container or a separate account for untrusted work.
+The authoritative account — what the one bash tool can reach, what enters the
+prompt and how far to trust it, the web gateway and the attach socket, and
+every limit with where it is enforced — is
+[docs/capabilities.md](docs/capabilities.md). `zaif capabilities [--session
+NAME] [--json]` prints a session's effective summary, including `sandbox:
+none`. Read [docs/guide.md](docs/guide.md) before pointing it at code you do
+not trust, and use a container or a separate account for untrusted work.
 
 ## Testing
 

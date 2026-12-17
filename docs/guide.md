@@ -15,6 +15,12 @@ zaif                               # interactive REPL in the terminal
 
 ## Safety
 
+The authoritative capability model is [capabilities.md](capabilities.md): the
+bash tool's authority, what enters the prompt and how far each source can be
+trusted, the web gateway and attach socket, and every limit with where it is
+enforced. `zaif capabilities [--session NAME] [--json]` prints the effective
+summary for a session.
+
 `zaif` runs with the permissions of the user who started it, and it does not
 ask before acting:
 
@@ -58,6 +64,7 @@ zaif facet use NAME [--session NAME]
 zaif log [--json] [--limit N] [--session NAME]
 zaif --rm NAME
 zaif attach --session NAME
+zaif capabilities [--json] [--session NAME]
 ```
 
 | Flag | Meaning |
@@ -70,7 +77,7 @@ zaif attach --session NAME
 | `-i`, `--image PATH` | Attach an image to the prompt (repeatable) |
 | `--no-project` | Ignore the project's `AGENTS.md` for this run |
 | `--list` | List agent sessions |
-| `--json` | With `--list`, `--stats` or `facet list`, print as JSON |
+| `--json` | With `--list`, `--stats`, `facet list` or `capabilities`, print as JSON |
 | `--rm NAME` | Delete a session directory (refused while a run holds it) |
 | `attach --session NAME` | Attach another terminal to the running REPL (see below) |
 | `--stats` | Spend and token totals across every session in the AI directory |
@@ -290,6 +297,7 @@ directory (see above), field by field.
 | `image_max_pixels` | `2500000` | Larger images are shrunk with `sips`/`magick` before attaching (0 = never) |
 | `compact_after_turns` | `3` | How many recent turns stay intact when compaction runs |
 | `compact_over_tokens` | `0` | Compact only once the last request used more than this many tokens (0 = never) |
+| `compact_at_window_fraction` | `0` | Compact once the last request used more than this share of `context_window` (0 = never) |
 | `project_file` | `AGENTS.md` | Instruction file to look for above the workdir; empty disables the lookup |
 | `repeat_guard` | `5` | Stop after this many identical tool results in a row (0 = off) |
 | `context_window` | `0` | Tokens the model holds, for the headroom estimate (0 = guess from the model name) |
@@ -602,7 +610,8 @@ address failing inside the connect budget, persona facets (a named facet
 replaces `persona.md` and shares one memory store; `zaif facet list/init/use`),
 and the attach socket (a running REPL, a second client that sees the reply and
 sends a task while the lock is held, owner-only permissions, and the socket
-going away on exit).
+going away on exit), and the capability summary (text and `--json`: sandbox
+none, workdir, limits, env filter, web channel, attach socket).
 
 For model capability rather than harness behaviour, `tools/ai-smoke/live.py`
 runs four graded tasks against a real provider (it spends tokens; see

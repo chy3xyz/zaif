@@ -9,6 +9,18 @@ const Io = std.Io;
 /// of following the umask. Directories use 0o700.
 pub const file_permissions: std.Io.Dir.Permissions = .fromMode(0o600);
 
+/// Environment variable name suffixes that look like secrets. The bash tool
+/// strips these from its environment unless `bash_env_allow` names them;
+/// `zaif capabilities` reports the same filter.
+pub const secret_env_suffixes = [_][]const u8{ "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD", "_CREDENTIALS" };
+
+pub fn isSecretEnvName(name: []const u8) bool {
+    for (secret_env_suffixes) |suffix| {
+        if (name.len >= suffix.len and std.ascii.eqlIgnoreCase(name[name.len - suffix.len ..], suffix)) return true;
+    }
+    return false;
+}
+
 pub const Config = struct {
     model: []const u8 = "gpt-6-astra",
     provider: []const u8 = "openai-chat",

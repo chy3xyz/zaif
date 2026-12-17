@@ -78,6 +78,8 @@ the session token, so every browser on a read-only session is read-only.
 
 ## Security
 
+These notes are part of the wider [capability model](capabilities.md).
+
 - **Tokens** live in `<cache>/zaif/web/tokens/<session>.json`, mode `0600`
   in a `0700` directory, written atomically. They are compared in constant
   time and never logged.

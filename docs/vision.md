@@ -102,4 +102,10 @@ The agent should be able to grow its own command surface:
    REPL through an owner-only per-session Unix socket, the lock staying with
    the REPL.
 5. **1.0** — stable session format, migration tools, packaging (macOS/Linux
-   release artifacts), and a documented capability model.
+   release artifacts), and a documented capability model. The capability model
+   is shipped: [capabilities.md](capabilities.md) is the authoritative account
+   of the bash tool's authority (the invoking user, no sandbox, no
+   confirmation), what enters the prompt and how far to trust it, the web
+   gateway and the attach socket, and every limit with where it is enforced;
+   `zaif capabilities [--session NAME] [--json]` prints a session's effective
+   summary.

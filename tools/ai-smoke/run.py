@@ -35,6 +35,7 @@ testing kept regressing:
   facet      a named persona facet replaces persona.md and shares one memory store
   log        the life log: one JSON line per finished task and `zaif log`
   attach     a second terminal attaches to a running REPL over its local socket
+  capabilities  the effective capability summary: sandbox none, workdir, limits, env filter, web, attach
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
@@ -2036,6 +2037,128 @@ def case_attach(root):
                     pass
     return None
 
+def case_capabilities(root):
+    """zaif capabilities: the effective capability summary in text and JSON."""
+    print("capabilities")
+    env = Env(root, "cap")
+    work = os.path.join(root, "work-cap")
+    os.makedirs(work, exist_ok=True)
+    cache = os.path.join(root, "cache-cap")
+
+    env.config(
+        workdir=work,
+        model="deepseek-chat",
+        provider="openai-chat",
+        api_base="http://127.0.0.1:1/v1",
+        api_key_env="SMOKE_KEY",
+        max_turns=7,
+        max_cost_usd=2.5,
+        bash_timeout_s=33,
+        tool_output_max_chars=1234,
+        repeat_guard=2,
+        request_max_retries=1,
+        queue_timeout_s=42,
+        context_window=64000,
+        compact_after_turns=4,
+        compact_over_tokens=50000,
+        compact_at_window_fraction=0.75,
+        tool_profile="full",
+        bash_env_allow=["SMOKE_KEY"],
+    )
+    e = env.env()
+    e["ZAIF_CACHE_DIR"] = cache
+    e["CAP_TEST_SECRET_TOKEN"] = "capability-secret-value"
+
+    text = subprocess.run([ZAIF, "capabilities", "--session", "cap"], env=e, cwd=work,
+                          capture_output=True, text=True, timeout=60)
+    check("capabilities exits 0", text.returncode == 0, text.stderr[-300:])
+    check("the text names the workdir and sandbox none",
+          work in text.stdout and "sandbox: none" in text.stdout, text.stdout[:300])
+    check("the text shows the configured limits",
+          "max_turns 7" in text.stdout and "bash_timeout_s 33" in text.stdout, text.stdout[:300])
+    check("the text names the env filter and allow list",
+          "allow: SMOKE_KEY" in text.stdout and "CAP_TEST_SECRET_TOKEN" in text.stdout,
+          text.stdout[:400])
+    check("the text does not print a secret value", "capability-secret-value" not in text.stdout)
+    check("the text links the capability model", "docs/capabilities.md" in text.stdout)
+
+    proc = subprocess.run([ZAIF, "capabilities", "--session", "cap", "--json"], env=e, cwd=work,
+                          capture_output=True, text=True, timeout=60)
+    check("capabilities --json exits 0", proc.returncode == 0, proc.stderr[-300:])
+    try:
+        doc = json.loads(proc.stdout)
+    except ValueError:
+        doc = {}
+        check("--json prints json", False, proc.stdout[:200])
+    attach_socket = doc.get("attach", {}).get("socket") or os.path.join(env.dir, "attach.sock")
+    check("json: sandbox is none", doc.get("sandbox") == "none", str(doc)[:200])
+    check("json: confirmation is none", doc.get("confirmation") == "none", str(doc)[:200])
+    check("json: the session workdir", doc.get("workdir") == work, str(doc)[:200])
+    check("json: provider, model and tool",
+          doc.get("provider") == "openai-chat" and doc.get("model") == "deepseek-chat" and doc.get("tool") == "bash",
+          str(doc)[:200])
+    check("json: tool profile and its resolved form",
+          doc.get("tool_profile") == "full" and doc.get("tool_profile_resolved") == "full",
+          str(doc)[:200])
+    lim = doc.get("limits", {})
+    check("json: limits come from the session config",
+          lim.get("max_turns") == 7 and lim.get("max_cost_usd") == 2.5
+          and lim.get("bash_timeout_s") == 33 and lim.get("tool_output_max_chars") == 1234
+          and lim.get("repeat_guard") == 2 and lim.get("request_max_retries") == 1
+          and lim.get("queue_timeout_s") == 42 and lim.get("context_window") == 64000
+          and lim.get("compact_after_turns") == 4 and lim.get("compact_over_tokens") == 50000
+          and lim.get("compact_at_window_fraction") == 0.75, str(lim))
+    check("json: bash_env_allow is the configured list", doc.get("bash_env_allow") == ["SMOKE_KEY"], str(doc)[:200])
+    stripped = doc.get("bash_env_stripped", [])
+    check("json: a secret-looking env name is reported stripped",
+          "CAP_TEST_SECRET_TOKEN" in stripped and "SMOKE_KEY" not in stripped, str(stripped))
+    check("json: suffixes come from the filter",
+          "_KEY" in doc.get("bash_env_stripped_suffixes", []) and "_TOKEN" in doc.get("bash_env_stripped_suffixes", []),
+          str(doc.get("bash_env_stripped_suffixes"))[:200])
+    check("json: the secret value is not in the output", "capability-secret-value" not in proc.stdout)
+    check("json: web is off and attach is not present",
+          doc.get("web", {}).get("channel") == "off" and doc.get("attach", {}).get("present") is False,
+          str(doc)[:200])
+    check("json: the summary points at the capability model", doc.get("doc") == "docs/capabilities.md")
+
+    # The web channel is the token file: --up --read-only turns it on, read-only.
+    up = subprocess.run([ZAIF, "web", "--session", "cap", "--up", "--read-only"], env=e,
+                        cwd=work, capture_output=True, text=True, timeout=60)
+    check("zaif web --up --read-only exits 0", up.returncode == 0, up.stderr[-200:])
+    proc = subprocess.run([ZAIF, "capabilities", "--session", "cap", "--json"], env=e, cwd=work,
+                          capture_output=True, text=True, timeout=60)
+    try:
+        doc = json.loads(proc.stdout)
+    except ValueError:
+        doc = {}
+    check("json: an enabled web channel is on and read-only",
+          doc.get("web", {}).get("channel") == "on" and doc.get("web", {}).get("read_only") is True,
+          str(doc.get("web"))[:200])
+    down = subprocess.run([ZAIF, "web", "--session", "cap", "--down"], env=e,
+                          cwd=work, capture_output=True, text=True, timeout=60)
+    check("zaif web --down exits 0", down.returncode == 0, down.stderr[-200:])
+
+    # An attach socket is presence on disk; the real socket is covered by the attach case.
+    os.makedirs(os.path.dirname(attach_socket), exist_ok=True)
+    with open(attach_socket, "w"):
+        pass
+    proc = subprocess.run([ZAIF, "capabilities", "--session", "cap", "--json"], env=e, cwd=work,
+                          capture_output=True, text=True, timeout=60)
+    try:
+        doc = json.loads(proc.stdout)
+    except ValueError:
+        doc = {}
+    check("json: an existing attach socket is reported present",
+          doc.get("attach", {}).get("present") is True and doc.get("attach", {}).get("socket") == attach_socket,
+          str(doc.get("attach"))[:200])
+    os.remove(attach_socket)
+
+    bad = subprocess.run([ZAIF, "capabilities", "--session", "../escape"], env=e, cwd=work,
+                         capture_output=True, text=True, timeout=60)
+    check("an invalid session name is refused",
+          bad.returncode == 2 and "invalid session name" in bad.stderr, bad.stderr[-200:])
+    return None
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -2076,6 +2199,7 @@ CASES = {
     "facet": case_facet,
     "log": case_log,
     "attach": case_attach,
+    "capabilities": case_capabilities,
 }
 
 

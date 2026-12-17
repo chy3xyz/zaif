@@ -30,12 +30,13 @@ explains how to change it without breaking what is already there.
 | `src/lifelog.zig` | the life log: one JSON line per finished task in `<root>/life.log`, and `zaif log` |
 | `src/zcli.zig` | the zcli bridge: zcli on PATH and whether the workdir is a zcli project |
 | `src/attach.zig` | `zaif attach`: the per-session Unix socket a REPL serves, and the client relay into it |
+| `src/capabilities.zig` | the effective capability summary and `zaif capabilities` |
 | `src/prompt.zig` | system prompt assembly, tool advertising, the skills paragraphs (`skills_dir`, `project_skills_dir`), the zcli note |
 | `src/main.zig` | the CLI: argument parsing and the `zaif web` entry point |
 | `src/web/` | the browser gateway: HTTP, WebSocket, tokens, the page and xterm.js, the shared PTY |
 | `tools/ai-smoke/` | the offline smoke suite (`run.py`) and the fake provider |
 | `tools/queue/` | `zaif-queue.py`, the answering side of the queue provider |
-| `docs/` | guide, web gateway, product vision |
+| `docs/` | guide, web gateway, the capability model (`docs/capabilities.md`), product vision |
 | `packaging/` | nginx, systemd and launchd templates for the gateway |
 
 ## Tests: make sure they actually run

@@ -12,6 +12,7 @@ const memory = @import("memory.zig");
 const lifelog = @import("lifelog.zig");
 const facet = @import("facet.zig");
 const attach = @import("attach.zig");
+const capabilities = @import("capabilities.zig");
 
 const version = "0.4.0";
 
@@ -35,6 +36,7 @@ const Args = struct {
     facet_name: ?[]const u8 = null,
     log: bool = false,
     attach: bool = false,
+    capabilities: bool = false,
     log_limit: ?u32 = null,
     init: bool = false,
     json: bool = false,
@@ -137,6 +139,8 @@ pub fn parseArgs(
             args.log = true;
         } else if (std.mem.eql(u8, arg, "attach")) {
             args.attach = true;
+        } else if (std.mem.eql(u8, arg, "capabilities")) {
+            args.capabilities = true;
         } else if (std.mem.eql(u8, arg, "--limit")) {
             const v = try optionValue(argv, &i, "--limit", failure);
             args.log_limit = std.fmt.parseInt(u32, v, 10) catch return error.BadLimit;
@@ -381,6 +385,17 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         std.process.exit(code);
     }
 
+    if (args.capabilities) {
+        const code = capabilities.run(alloc, io, .{
+            .session = args.session,
+            .json = args.json,
+        }) catch |err| {
+            std.debug.print("zaif capabilities: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+
     const code = agent.run(alloc, io, .{
         .session_name = args.session,
         .prompt = args.prompt,
@@ -426,6 +441,8 @@ fn printHelp() void {
         \\  zaif --rm NAME               delete a session
         \\  zaif attach --session NAME   attach another terminal to a running REPL
         \\  zaif web --status            browser gateway and per session access
+        \\  zaif capabilities [--session NAME] [--json]
+        \\                               the effective capability summary of a session
         \\
         \\ATTACH (zaif attach):
         \\      --session NAME     session of the running REPL (default: default)
@@ -697,4 +714,20 @@ test "zaif main parses facet list, init and use" {
     try std.testing.expectEqualStrings("use", use.facet_action.?);
     try std.testing.expectEqualStrings("engineer", use.facet_name.?);
     try std.testing.expectEqualStrings("dev", use.session);
+}
+
+test "zaif main parses capabilities with a session and json" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+    var args = try parseArgs(alloc, &.{ "capabilities", "--session", "dev", "--json" }, &failure);
+    defer args.images.deinit(alloc);
+    try std.testing.expect(args.capabilities);
+    try std.testing.expect(args.json);
+    try std.testing.expectEqualStrings("dev", args.session);
+    try std.testing.expect(args.prompt == null);
+
+    var plain = try parseArgs(alloc, &.{"capabilities"}, &failure);
+    defer plain.images.deinit(alloc);
+    try std.testing.expect(plain.capabilities);
+    try std.testing.expectEqualStrings("default", plain.session);
 }

@@ -106,11 +106,7 @@ fn inheritEnviron(alloc: std.mem.Allocator, session_dir: []const u8, allow: []co
 }
 
 fn isSecretName(name: []const u8) bool {
-    const suffixes = [_][]const u8{ "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD", "_CREDENTIALS" };
-    for (suffixes) |suffix| {
-        if (name.len >= suffix.len and std.ascii.eqlIgnoreCase(name[name.len - suffix.len ..], suffix)) return true;
-    }
-    return false;
+    return config.isSecretEnvName(name);
 }
 
 fn listedIn(name: []const u8, allow: []const []const u8) bool {
@@ -2151,4 +2147,5 @@ test {
     _ = @import("lifelog.zig");
     _ = @import("zcli.zig");
     _ = @import("attach.zig");
+    _ = @import("capabilities.zig");
 }
