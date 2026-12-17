@@ -85,9 +85,9 @@ The agent should be able to grow its own command surface:
    instruction, budgets, smoke suite.
 2. **0.2 (shipped)** — host integration: the meter title goes to the host
    pane, and `zaif web` serves the browser terminal (one PTY per session,
-   shared by every browser on it, token and read-only channels). Still open
-   from the original 0.2 plan: the persona file, the memory index and the
-   `extra_tools` registry.
+   shared by every browser on it, token and read-only channels). The persona
+   file, the memory index and the command registry this plan left open were
+   shipped later (0.3.x and 1.1).
 3. **0.3 (shipped)** — `provider: "queue"` (zero-token turns answered by a
    local agent from request and reply files), layered skills (`skills_dir` and
    `project_skills_dir`) with `zaif skills` to list and check them, a bounded
