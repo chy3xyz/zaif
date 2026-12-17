@@ -10,7 +10,7 @@ const skills = @import("skills.zig");
 const persona = @import("persona.zig");
 const memory = @import("memory.zig");
 
-const version = "0.3.1";
+const version = "0.3.2";
 
 const Args = struct {
     prompt: ?[]const u8 = null,
