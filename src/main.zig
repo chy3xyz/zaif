@@ -640,6 +640,7 @@ fn printHelp() void {
         \\  ZAIF_CACHE_DIR        Cache root (default: ~/.cache/zaif)
         \\  ZAIF_PANE_ID          Pane id of the host multiplexer (set by zeg)
         \\  ZAIF_HOST_BIN         Host binary for the pane title (default: zeg)
+        \\  TMUX, TMUX_PANE       Inside tmux, set the pane title with select-pane
         \\
         \\Session config: <ZAIF_AI_DIR>/<session>/config.json (model, provider,
         \\api_base, api_key_env, workdir, max_cost_usd, ...). transcript.json and

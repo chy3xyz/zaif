@@ -39,7 +39,7 @@ the agent may do.
 
 | Pillar | Now | Next |
 | --- | --- | --- |
-| Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal | host integration beyond zeg (panes, mobile web) |
+| Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal, pane titles in zeg and tmux, a phone key bar in `zaif web` | more host integrations, richer mobile editing |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images, `temperature`/`max_tokens`/`extra_headers`, usage hints and project commands in the prompt | more provider types, richer priming |
 | Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md`, `zaif recall` search over memory, notes, transcript and life log, `instruction`, `zaif export` / `zaif import` session archives | richer recall |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry, instruction guard | a sandbox boundary beyond detection |
@@ -195,15 +195,24 @@ zaif web --status      # prints the page URL with the token
 
 The gateway speaks plain HTTP and the token travels in the page URL: it binds
 loopback, warns when told to bind anything else, and expects a reverse proxy
-to terminate TLS. Templates are in `packaging/`; the security notes are in
-[docs/web.md](docs/web.md).
+to terminate TLS. On a phone the page gets an on-screen key bar (Esc, Tab,
+sticky Ctrl, arrows) above the soft keyboard. Templates are in `packaging/`;
+the security notes are in [docs/web.md](docs/web.md).
 
-## Terminal host: zeg
+## Terminal host: zeg and tmux
 
 zaif started life inside [zeg](https://github.com/chy3xyz/zeg), a terminal
 multiplexer, and still fits it: with `zaif` on `PATH`, `zeg ai` launches
 it with the same arguments and `Ctrl+a` opens a zaif REPL pane. Nothing in
 zaif requires zeg; any terminal works.
+
+Inside a pane, the meter line also becomes the pane title. A host that
+exports `ZAIF_PANE_ID` (zeg does) gets `zeg action rename-pane <title>
+--pane-id $ZAIF_PANE_ID`; `ZAIF_HOST_BIN` overrides that binary. Inside
+tmux (`TMUX` and `TMUX_PANE` are set, and `ZAIF_PANE_ID` is not) zaif runs
+`tmux select-pane -t $TMUX_PANE -T <title>` instead. A title is a nicety:
+a missing binary or a failed spawn never fails a turn. A host that embeds
+zaif can pass `title_fn` instead of spawning anything.
 
 ## Persona and memory
 

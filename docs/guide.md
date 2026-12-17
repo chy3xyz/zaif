@@ -860,8 +860,11 @@ Every turn ends with a meter line:
 [harness] turn 3 | context 12.4k tokens | total in 31.2k (cached 18.0k) out 2.1k | $0.04 | 1.8 min elapsed
 ```
 
-When run inside a host pane (zeg exports `ZAIF_PANE_ID` for every pane child),
-the pane title also carries the latest meter summary (e.g.
-`AI done t3 0.1k $0.00`): zaif runs `zeg action rename-pane <title> --pane-id
-$ZAIF_PANE_ID` for it. `ZAIF_HOST_BIN` overrides the binary, and a host that
-embeds zaif can pass `title_fn` instead of spawning anything.
+When run inside a host pane, the pane title also carries the latest meter
+summary (e.g. `AI done t3 0.1k $0.00`). With `ZAIF_PANE_ID` set (zeg exports
+it for every pane child) zaif runs `zeg action rename-pane <title> --pane-id
+$ZAIF_PANE_ID`; `ZAIF_HOST_BIN` overrides that binary. Inside tmux, where
+`TMUX` and `TMUX_PANE` are set, it runs `tmux select-pane -t $TMUX_PANE -T
+<title>` instead (`ZAIF_PANE_ID` wins if both are present). A missing tmux
+or a failed spawn is ignored. A host that embeds zaif can pass `title_fn`
+instead of spawning anything.
