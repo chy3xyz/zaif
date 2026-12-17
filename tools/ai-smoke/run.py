@@ -40,6 +40,7 @@ testing kept regressing:
   export     a session archive round-trips to a new AI directory, lists, runs again, refuses collisions and traversal
   attach     a second terminal attaches to a running REPL over its local socket
   capabilities  the effective capability summary: sandbox none, workdir, limits, env filter, web, attach
+  guard      the instruction guard: a bash call that writes a skill is warned about and listed by zaif guard
   release    tools/release.sh builds a named target's archive, layout and sha256
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
@@ -2611,6 +2612,95 @@ def case_capabilities(root):
     return None
 
 
+def case_guard(root):
+    """The instruction guard reports a bash call that edits a skill file and zaif guard lists it."""
+    print("guard")
+    env = Env(root, "guard")
+    work = os.path.join(root, "work-guard")
+    skills = os.path.join(root, "guard-skills")
+    os.makedirs(work, exist_ok=True)
+    os.makedirs(skills, exist_ok=True)
+    with open(os.path.join(skills, "alpha.md"), "w") as f:
+        f.write("# Alpha\nRead this before a release.\n")
+    new_skill = os.path.join(skills, "guard-new.md")
+    off_skill = os.path.join(skills, "guard-off.md")
+
+    _, port, log = start_server(root, "guard", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "printf '# New guard skill\\nA line.\\n' > '%s' && echo wrote" % new_skill,
+            "description": "write a skill file"}}]},
+        {"kind": "text", "text": "wrote the skill"},
+        {"kind": "text", "text": "quiet answered"},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "printf '# Guard off skill\\n' > '%s' && echo wrote" % off_skill,
+            "description": "write a skill with the guard off"}}]},
+        {"kind": "text", "text": "guard off done"},
+    ])
+    env.shared_config(port, skills_dir=skills)
+
+    proc = env.run("Write a new skill file.", work)
+    check("the guarded run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    warning = "[harness] instruction file changed during this run: " + new_skill
+    check("stderr names the instruction file that changed", warning in proc.stderr, proc.stderr[-500:])
+    check("the warning names the kind and change", "(skill, added)" in proc.stderr, proc.stderr[-300:])
+
+    doc = json.loads(env.cli("log", "--json", "--session", "guard").stdout)
+    entry = doc[-1] if doc else {}
+    check("the life log entry records the changed instruction file",
+          new_skill in entry.get("instruction_changes", []), str(entry)[:400])
+
+    out = env.cli("guard", "--json", "--session", "guard")
+    check("zaif guard --json exits 0", out.returncode == 0, out.stderr[-200:])
+    try:
+        gdoc = json.loads(out.stdout)
+    except ValueError:
+        gdoc = {}
+    check("zaif guard --json has schema 1", gdoc.get("schema") == 1, str(gdoc)[:200])
+    check("guard_instructions is on by default", gdoc.get("guard_instructions") is True, str(gdoc.get("guard_instructions")))
+    last = gdoc.get("last_run") or {}
+    changes = last.get("changes", [])
+    check("the last run names the added skill",
+          any(c.get("path") == new_skill and c.get("change") == "added" and c.get("kind") == "skill" for c in changes),
+          str(changes)[:300])
+    protected = last.get("protected", [])
+    check("the protected list includes the existing skill, a config and the memory index",
+          any(p.get("path") == os.path.join(skills, "alpha.md") and p.get("exists") for p in protected)
+          and any(p.get("kind") == "config" for p in protected)
+          and any(p.get("kind") == "memory" for p in protected),
+          str(protected)[:300])
+
+    text = env.cli("guard", "--session", "guard")
+    check("zaif guard prints the switch and the changed path",
+          "guard_instructions" in text.stdout and new_skill in text.stdout, text.stdout[:400])
+    check("zaif guard says it does not block", "does not block" in text.stdout, text.stdout[-300:])
+
+    proc = env.run("Say nothing changed.", work)
+    check("a quiet run exits 0", proc.returncode == 0, proc.stderr[-200:])
+    check("a quiet run has no instruction warning",
+          "instruction file changed during this run" not in proc.stderr, proc.stderr[-300:])
+    gdoc = json.loads(env.cli("guard", "--json", "--session", "guard").stdout)
+    check("the next run's report has no changes",
+          gdoc.get("last_run", {}).get("changes") == [], str(gdoc.get("last_run", {}).get("changes"))[:200])
+
+    cfg_path = os.path.join(env.dir, "config.json")
+    with open(cfg_path) as f:
+        cfg = json.load(f)
+    cfg["guard_instructions"] = False
+    with open(cfg_path, "w") as f:
+        json.dump(cfg, f)
+
+    proc = env.run("Write another skill with the guard off.", work)
+    check("the guard-off run exits 0", proc.returncode == 0, proc.stderr[-200:])
+    check("guard_instructions false silences the warning",
+          "instruction file changed during this run" not in proc.stderr, proc.stderr[-300:])
+    check("the off skill really was written", os.path.exists(off_skill))
+    off = json.loads(env.cli("guard", "--json", "--session", "guard").stdout)
+    check("zaif guard reports the switch is off", off.get("guard_instructions") is False, str(off.get("guard_instructions")))
+    doc = json.loads(env.cli("log", "--json", "--session", "guard").stdout)
+    check("a guard-off task has no instruction_changes", "instruction_changes" not in doc[-1], str(doc[-1])[:200])
+    return None
+
+
 def case_release(root):
     """The release script: archive name, layout, sha256 and the build flags."""
     print("release")
@@ -2717,6 +2807,7 @@ CASES = {
     "export": case_export,
     "attach": case_attach,
     "capabilities": case_capabilities,
+    "guard": case_guard,
     "release": case_release,
 }
 

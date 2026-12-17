@@ -64,6 +64,19 @@ For untrusted code, run the agent (or its workdir) inside a container or under
 a separate user account; the agent itself does not restrict what the tool can
 reach.
 
+The instruction guard (`guard_instructions`, default true) snapshots the files
+that shape what the agent is told before each task — the persona or facet,
+the `AGENTS.md` the workdir lookup finds, skills, the memory index and its
+notes, `config.json` and the autocli adapters — and reports a change after a
+bash tool call and at the end of the task on stderr:
+`[harness] instruction file changed during this run: <path>`. The change is
+also recorded in the task's life log line (`instruction_changes`) and the last
+snapshot in `<session>/state/guard.json`; `zaif guard [--json] [--session
+NAME]` shows what is protected and what changed last run. This is detection
+after the fact, not enforcement: nothing is blocked or reverted, a command can
+edit a file between two snapshots, and the real boundary is still the OS
+account, container or VM.
+
 ## Command reference
 
 ```
@@ -84,6 +97,7 @@ zaif commands [--json]
 zaif --rm NAME
 zaif attach --session NAME
 zaif capabilities [--json] [--session NAME]
+zaif guard [--json] [--session NAME]
 zaif migrate [--session NAME] [--dry-run] [--check]
 zaif export [--session NAME] [--all] [-o FILE] [--json]
 zaif import FILE [--session NAME] [--force] [--json]
@@ -108,6 +122,7 @@ zaif import FILE [--session NAME] [--force] [--json]
 | `migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (see below) |
 | `export [--session NAME] [--all] [-o FILE]` | Write a session (or all sessions) to a tar.gz archive (see below) |
 | `import FILE [--session NAME] [--force]` | Restore an export archive; rename its one session or replace an existing one |
+| `guard [--session NAME] [--json]` | The instruction guard: protected instruction files and what changed last run |
 
 With `-p` the agent runs to completion and exits. Without it the REPL starts:
 type a task per line; REPL commands:
@@ -384,6 +399,20 @@ model does not have to make. A flat `site_command.yaml` file is not listed
   whole bash call, and a remembered command is a hint, not a guarantee that
   it is still installed.
 
+- **The instruction guard** watches the files that shape what the agent is
+  told. Before a task it snapshots (sha256 + size) the shared and session
+  `config.json`, the active persona or facet file, the `AGENTS.md` candidates
+  the workdir lookup walks, every skill file, the memory index and notes, and
+  the autocli adapters. After each bash tool call and at the end of the task it
+  diffs again; a changed path is printed before the next request as
+  `[harness] instruction file changed during this run: <path> (skill,
+  modified)`, added to the task's life log entry as `instruction_changes`,
+  and kept with the protected list in `<session>/state/guard.json`.
+  `zaif guard [--json] [--session NAME]` prints the switch, the protected
+  list and the last run's changes. `"guard_instructions": false` turns the
+  snapshot, warnings and report off. This detects after the fact and never
+  blocks or reverts: the real boundary is the OS account, a container or a VM.
+
 ## Config reference
 
 A session reads its `config.json` over the shared one at the root of the AI
@@ -423,6 +452,7 @@ directory (see above), field by field.
 | `memory_max_chars` | `4000` | How much of the memory index goes into the prompt (0 = all of it) |
 | `life_log` | `true` | Write one JSON line per finished task to `<AI root>/life.log`; `zaif log` reads it |
 | `command_registry` | `true` | Count successful bash commands in `<AI root>/command-registry.json` and name the top ones in the prompt; `zaif commands` reads it |
+| `guard_instructions` | `true` | Snapshot the instruction files before a task and report on stderr, in the life log and in `<session>/state/guard.json` when bash changes one; `zaif guard` reads the report. Detects only, never blocks |
 
 Secret-looking variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
 `*_PASSWD`, `*_CREDENTIALS`) are stripped from the bash tool's environment, so
@@ -732,7 +762,10 @@ going away on exit), the capability summary (text and `--json`: sandbox
 none, workdir, limits, env filter, web channel, attach socket), and the
 session format and migration (an old-style transcript and meta gain version 1,
 a backup, and a matching transcript sha; `--dry-run` and `--check` write
-nothing; the migrated session still lists and continues).
+nothing; the migrated session still lists and continues), and the instruction
+guard (a bash call that writes a skill file is warned about on stderr, recorded
+in the life log, and listed by `zaif guard`; a quiet run clears it and
+`guard_instructions: false` turns it off).
 
 `make scenarios` (`tools/scenarios/run.py`) strings the tested features into
 short stories: a first day, two facets over one memory store, migrating an old

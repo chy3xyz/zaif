@@ -42,6 +42,7 @@ Two layers, both run against the real `zaif` binary:
 | export | a session archive round-trips into a new AI directory, `--list` sees it and a run continues; collision/--force, `--session` rename, `--all`, and traversal rejection |
 | attach | a running REPL serves an owner-only socket; a second CLI attaches while the lock is held, sees the reply, sends a task; Ctrl+D detaches and the socket goes away on exit |
 | capabilities | `zaif capabilities`: the effective summary in text and `--json` (sandbox none, workdir, limits, env filter, web channel, attach socket) |
+| guard | the instruction guard: a bash call that writes a skill file warns on stderr, lands in the life log and `zaif guard --json`, a quiet run clears it, and `guard_instructions: false` turns it off |
 | release | `tools/release.sh` packages the named target with the binary and the three docs, passes ReleaseSafe/target/version to zig, and writes a matching `.sha256` |
 
 Requirements: `python3`, and a built binary at `zig-out/bin/zaif`

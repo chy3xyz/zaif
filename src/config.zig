@@ -113,6 +113,11 @@ pub const Config = struct {
     /// <AI root>/command-registry.json and name the ones that paid off in the
     /// system prompt. `zaif commands` reads the file.
     command_registry: bool = true,
+    /// Snapshot the files that shape the agent's own instructions (persona or
+    /// facet, AGENTS.md, skills, memory, config.json, autocli adapters) before
+    /// a task and report on stderr if a bash call changes one: the instruction
+    /// guard. It detects and records; it does not block.
+    guard_instructions: bool = true,
 };
 
 pub fn getStr(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {

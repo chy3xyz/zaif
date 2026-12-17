@@ -26,6 +26,9 @@ pub const Entry = struct {
     cost_known: bool,
     model: []const u8,
     task: []const u8,
+    /// Instruction-source paths the guard saw change during this task.
+    /// Written as instruction_changes only when it is not empty.
+    instruction_changes: []const []const u8 = &.{},
 };
 
 pub fn logPath(alloc: std.mem.Allocator, base: []const u8) ![]const u8 {
@@ -74,6 +77,11 @@ pub fn append(alloc: std.mem.Allocator, io: Io, path: []const u8, e: Entry) !voi
     try om.put(a, "cost_known", .{ .bool = e.cost_known });
     try om.put(a, "model", .{ .string = e.model });
     try om.put(a, "task", .{ .string = e.task });
+    if (e.instruction_changes.len > 0) {
+        var arr = std.json.Array.init(a);
+        for (e.instruction_changes) |p| try arr.append(.{ .string = p });
+        try om.put(a, "instruction_changes", .{ .array = arr });
+    }
     var aw: std.Io.Writer.Allocating = .init(a);
     try std.json.Stringify.value(std.json.Value{ .object = om }, .{}, &aw.writer);
     try aw.writer.writeByte('\n');

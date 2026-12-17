@@ -216,10 +216,55 @@ determined one. Use the OS account, a container or a VM for isolation.
 - **A read-only web token** — hides input, not output; it is not a sandbox.
 - **The attach socket's 0600 mode** — protects against other accounts, not
   against another process running as you.
+- **The instruction guard** — it reports a changed instruction source after the
+  fact; it does not block or revert it, and a command can edit a file between
+  two snapshots.
 
 The boundary is the OS account (a container or VM for untrusted work). See
 [docs/guide.md](guide.md#safety) for the short safety notes and
 [docs/web.md](web.md#security) for the gateway's own notes.
+
+## Capability boundaries: the instruction guard
+
+Self-extension edits the files that shape the agent's own instructions. The
+instruction guard notices when a task changes one of them and says so. It is a
+detector, not a boundary: it runs after the command already did its work, and
+it never blocks, asks or reverts.
+
+Before a task starts (`src/guard.zig:take`) zaif records the path, size and
+sha256 of the instruction sources a run would read:
+
+- `config.json`, the shared one and the session's (including `instruction`);
+- the active persona document: `persona_file`, `persona.md`, or the facet file;
+- the `AGENTS.md` (`project_file`) candidate paths from the workdir up to the
+  checkout root (`.git`) and the depth limit, existing or not, so one appearing
+  during a run is noticed;
+- every skill file in `skills_dir` and `project_skills_dir`;
+- the memory index and note files in the memory directory; and
+- the autocli adapters `~/.autocli/adapters/<site>/<command>.yaml`.
+
+After each bash tool call and at the end of the task the snapshot is taken
+again and diffed. A changed path is printed on stderr:
+
+    [harness] instruction file changed during this run: <path> (skill, modified)
+
+(the kind and change are in parentheses: `added` for a file that appeared,
+`removed` for one that is gone, `modified` for changed content) and the
+finished task's life log line carries
+`instruction_changes: [<path>, ...]`. `<session>/state/guard.json` keeps the
+snapshot's `protected` list and the run's `changes`;
+`zaif guard [--session NAME] [--json]` prints them and the switch state.
+`"guard_instructions": false` turns the snapshot, the warnings and the report
+off.
+
+What it is not: a file a bash command edits between two checks can be changed
+back before the next snapshot, and paths outside the list (a new `PATH`
+entry behind `extra_tools`, a zcli project marker, files the prompt does not
+read) are not watched. The transcript and the command registry are not in the
+snapshot: the harness itself rewrites the transcript every turn, and the
+registry is a derived counter it updates after every bash call. The real
+boundary remains the OS account, a container or a VM — run untrusted work
+there.
 
 ## Checking a session: zaif capabilities
 
