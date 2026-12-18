@@ -171,9 +171,17 @@ curl -fsSL https://raw.githubusercontent.com/chy3xyz/zaif/main/install.sh | sh
 
 Prebuilt archives for macOS (arm64, x86_64) and Linux (x86_64, aarch64, musl)
 with `.sha256` files and a combined `SHA256SUMS` sit on the
-[releases page](https://github.com/chy3xyz/zaif/releases). The long form is in
-[docs/guide.md#install](docs/guide.md#install); building from source needs
-Zig 0.17.1:
+[releases page](https://github.com/chy3xyz/zaif/releases).
+
+| Platform | `uname -s` / `uname -m` | Archive target |
+| --- | --- | --- |
+| macOS, Apple silicon | `Darwin` / `arm64` | `aarch64-macos` |
+| macOS, Intel | `Darwin` / `x86_64` | `x86_64-macos` |
+| Linux, x86_64 | `Linux` / `x86_64` | `x86_64-linux-musl` |
+| Linux, arm64 | `Linux` / `aarch64` | `aarch64-linux-musl` |
+
+The long form is in [docs/guide.md#install](docs/guide.md#install); building
+from source needs Zig 0.17.1:
 
 ```sh
 git clone https://github.com/chy3xyz/zaif.git
