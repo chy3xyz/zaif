@@ -44,8 +44,11 @@ explains how to change it without breaking what is already there.
 | `tools/ai-smoke/` | the offline smoke suite (`run.py`) and the fake provider |
 | `tools/queue/` | `zaif-queue.py`, the answering side of the queue provider |
 | `docs/` | guide, session format (`session-format.md`), web gateway, the capability model (`docs/capabilities.md`), product vision |
-| `packaging/` | nginx, systemd and launchd templates for the gateway |
+| `packaging/` | nginx, systemd and launchd templates for the gateway, the Homebrew formula template (`homebrew/zaif.rb`) |
 | `.github/workflows/release.yml`, `tools/release.sh` | tagged release archives: ReleaseSafe tarballs for the four targets, `.sha256` files, `make dist` |
+| `install.sh` | the POSIX installer: target detection, latest tag from the `releases/latest` redirect or `--version`, sha256 check, install to `~/.local/bin` or `--dir`; `--dry-run` and `--print-target` |
+| `CHANGELOG.md` | one section per tagged release, newest first, linked to the release page |
+| `.github/ISSUE_TEMPLATE/` | bug report and feature request issue templates |
 
 ## Tests: make sure they actually run
 

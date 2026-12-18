@@ -7,21 +7,47 @@ direction is in [vision.md](vision.md).
 
 ## Install
 
-Tagged releases carry prebuilt `ReleaseSafe` archives for macOS (Apple
+The quickest path is the POSIX `sh` installer at the repository root:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chy3xyz/zaif/main/install.sh | sh
+```
+
+It maps `uname -s`/`uname -m` to one of four targets (`aarch64-macos`,
+`x86_64-macos`, `x86_64-linux-musl`, `aarch64-linux-musl`). Without
+`--version TAG` it resolves the newest release tag by following
+`https://github.com/chy3xyz/zaif/releases/latest` to its
+`/releases/tag/<tag>` URL and taking the last path component (no GitHub API
+call, so no rate limit); `--version v0.7.0` (or `0.7.0`) skips that step. It
+then downloads `zaif-<tag>-<target>.tar.gz` and its `.sha256` from
+`https://github.com/chy3xyz/zaif/releases/download/<tag>/`, checks the
+checksum with `sha256sum`, `shasum -a 256` or `openssl`, extracts it and
+installs the binary to `~/.local/bin` (or `--dir DIR`), printing a PATH hint
+when that directory is not on `PATH`. `install.sh --dry-run` prints the
+target, version, URLs and destination without touching the network (with no
+`--version` it prints `<latest>` for the tag), and `install.sh --print-target`
+prints just the detected target. The script is `set -eu` POSIX sh and can be
+read before it is run.
+
+Tagged releases also carry prebuilt `ReleaseSafe` archives for macOS (Apple
 silicon and Intel) and Linux (x86_64 and aarch64). Download the
 `zaif-<tag>-<target>.tar.gz` archive and its `.sha256` file from the
 [releases page](https://github.com/chy3xyz/zaif/releases), check the checksum,
 unpack it, and put the `zaif` binary on your `PATH`. The
 [README](../README.md#install) has the target table and the exact commands.
+Each release's changes are in [CHANGELOG.md](../CHANGELOG.md).
 
 `tools/release.sh --target TARGET --version TAG` (or `make dist TARGET=...
 VERSION=...`) builds the same archive locally in `dist/`; the release
 workflow calls that script for each target.
 
 To publish a release, push a `v*` tag (for example `git tag v1.0.0 && git push
-origin v1.0.0`). `.github/workflows/release.yml` builds the four archives,
-writes `SHA256SUMS`, and attaches everything to the release for that tag. The
-workflow can also be dispatched by hand for an existing tag.
+origin v1.0.0`), add its section to `CHANGELOG.md`, and let
+`.github/workflows/release.yml` build the four archives, write `SHA256SUMS`,
+and attach everything to the release for that tag. The workflow can also be
+dispatched by hand for an existing tag. `install.sh` resolves the latest
+release from the `releases/latest` redirect, so no list needs updating after a
+tag is published.
 
 ## Quick start
 
@@ -827,7 +853,9 @@ Makefile targets and package.json scripts, stable across a run, while
 `tool_profile: "off"` hides them. The instruction guard has its own case: a
 bash call that writes a skill file is warned about on stderr, recorded in the
 life log, and listed by `zaif guard`; a quiet run clears it and
-`guard_instructions: false` turns it off.
+`guard_instructions: false` turns it off. The install script has its own case:
+`sh -n install.sh`, the four fake-`uname` targets, a dry-run that makes no
+network call, and a full fake-curl install whose `.sha256` mismatch is refused.
 
 `make scenarios` (`tools/scenarios/run.py`) strings the tested features into
 short stories: a first day, two facets over one memory store, migrating an old

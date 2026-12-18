@@ -45,6 +45,7 @@ Two layers, both run against the real `zaif` binary:
 | capabilities | `zaif capabilities`: the effective summary in text and `--json` (sandbox none, workdir, limits, env filter, web channel, attach socket) |
 | guard | the instruction guard: a bash call that writes a skill file warns on stderr, lands in the life log and `zaif guard --json`, a quiet run clears it, and `guard_instructions: false` turns it off |
 | release | `tools/release.sh` packages the named target with the binary and the three docs, passes ReleaseSafe/target/version to zig, and writes a matching `.sha256` |
+| install | `install.sh` passes `sh -n`, detects the target for the four fake-`uname` hosts, prints the right asset/URL in `--dry-run` without the network, and installs from a fake curl only after the sha256 matches |
 | provider-options | `temperature`, `max_tokens` and `extra_headers` reach the OpenAI chat and Anthropic Messages bodies; unset fields are omitted and Anthropic keeps its 16000 default |
 | tool-priming | one-line usage hints for installed built-ins and Makefile targets / package.json scripts reach the prompt, are identical across a run, and `tool_profile: off` hides them |
 | host | tmux `select-pane` and zeg `rename-pane` get the pane id and the meter title; `ZAIF_PANE_ID` wins over tmux |

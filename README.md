@@ -1,7 +1,9 @@
 # zaif
 
+[![release](https://img.shields.io/github/v/release/chy3xyz/zaif)](https://github.com/chy3xyz/zaif/releases)
+
 A terminal-native personal agent with a persistent persona and a
-self-extending CLI.
+self-extending CLI. Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 zaif lives where you already work: a shell, an SSH session, a pane in a
 terminal multiplexer, or its own browser terminal. It is a
@@ -46,9 +48,23 @@ the agent may do.
 
 ## Install
 
+Install the latest release with the installer (POSIX `sh`, curl and tar):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chy3xyz/zaif/main/install.sh | sh
+```
+
+It detects the target for this machine, resolves the latest release tag by
+following the `releases/latest` redirect on GitHub (or pass
+`--version v0.7.0`), downloads the matching archive and its `.sha256`, checks
+the checksum, installs `zaif` to `~/.local/bin` (`--dir DIR` changes that) and
+prints a `PATH` hint. `curl ... | sh -s -- --dry-run` shows the target, URLs
+and destination without the network; `--print-target` prints the target alone.
+Read [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+
 Prebuilt binaries are attached to every tagged release on the
-[releases page](https://github.com/chy3xyz/zaif/releases). Pick the archive
-for your machine:
+[releases page](https://github.com/chy3xyz/zaif/releases). To do it by hand,
+pick the archive for your machine:
 
 | Platform | `uname -s` / `uname -m` | Target in the archive name |
 | --- | --- | --- |
@@ -58,7 +74,7 @@ for your machine:
 | Linux, arm64 | `Linux` / `aarch64` | `aarch64-linux-musl` |
 
 ```sh
-TAG=v1.0.0                    # the release you are installing
+TAG=v0.7.0                    # the release you are installing
 TARGET=aarch64-macos          # from the table above
 curl -fLO "https://github.com/chy3xyz/zaif/releases/download/$TAG/zaif-$TAG-$TARGET.tar.gz"
 curl -fLO "https://github.com/chy3xyz/zaif/releases/download/$TAG/zaif-$TAG-$TARGET.tar.gz.sha256"

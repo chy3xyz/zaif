@@ -160,3 +160,11 @@ The agent should be able to grow its own command surface:
    `temperature`, `max_tokens` and `extra_headers` reach both provider request
    bodies; the prompt carries one-line usage hints for installed built-ins and
    up to 12 Makefile targets / package.json scripts from the workdir.
+
+Distribution (shipped): `install.sh` detects the host target, resolves the
+latest release tag from the `releases/latest` redirect (or takes
+`--version TAG`), verifies the archive's SHA-256 and installs to
+`~/.local/bin` (or `--dir`); `--dry-run` and `--print-target` work without the
+network. `CHANGELOG.md` records every tagged release, and the Homebrew formula
+template and issue templates live under `packaging/homebrew/` and
+`.github/ISSUE_TEMPLATE/`.
