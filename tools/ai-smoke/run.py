@@ -2756,7 +2756,7 @@ def case_sandbox(root):
     thread.start()
     try:
         connect = ("python3 -c 'import socket; s=socket.socket(); s.settimeout(2); "
-                   "s.connect((\"127.0.0.1\", %d)); print(\"NET-CONNECTED\")' 2>&1; echo net-rc=$?" % net_port)
+                   "s.connect((\"127.0.0.1\", %d)); print(\"NET-\" + \"CONNECTED\")' 2>&1; echo net-rc=$?" % net_port)
         _, port, log = start_server(root, "sandbox", [
             {"kind": "tool", "calls": [{"name": "bash", "args": {
                 "command": "printf inside > sandbox-inside.txt; echo inside-rc=$?; "
