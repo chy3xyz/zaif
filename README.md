@@ -150,6 +150,7 @@ tools are good, and they are a different bet.
 | Read | What it is |
 | --- | --- |
 | [docs/guide.md](docs/guide.md) | the handbook: command reference, config, budgets, providers, skills, testing |
+| [docs/architecture.md](docs/architecture.md) | the module map, process and thread model, state ownership and where to add code |
 | [docs/capabilities.md](docs/capabilities.md) | the capability model: what the agent may do and where each limit is enforced |
 | [docs/why-zaif.md](docs/why-zaif.md) | the idea behind zaif, and the design bets |
 | [docs/comparison.md](docs/comparison.md) | how zaif compares with other terminal agents |
@@ -198,7 +199,7 @@ browser terminal, attach, the capability model, hooks, a bash sandbox and an
 MCP bridge. The next items are listed in [docs/vision.md](docs/vision.md) and
 the per-release history in [CHANGELOG.md](CHANGELOG.md).
 
-Quality gates on every push: formatting, 225 unit tests, 55 offline smoke
+Quality gates on every push: formatting, 226 unit tests, 55 offline smoke
 cases (about 600 checks) and a six-story scenario suite on macOS and Linux.
 
 ## Contributing

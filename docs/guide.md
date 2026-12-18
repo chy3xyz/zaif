@@ -2,7 +2,7 @@
 
 `zaif` is a terminal-native personal agent: one bash tool, a transcript it
 curates, a persona that persists across sessions, and a CLI surface that can
-grow. This page is the reference for the current 0.1 behaviour; the product
+grow. This page is the reference for the current release; the product
 direction is in [vision.md](vision.md).
 
 ## Install

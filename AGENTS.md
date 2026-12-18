@@ -16,6 +16,9 @@ explains how to change it without breaking what is already there.
 - One topic per commit, imperative subject, and say in the body what changed,
   why, and how it was tested (the commands you ran).
 
+Start with [docs/architecture.md](docs/architecture.md): it maps the modules,
+the processes and threads, the state layout and where a new subcommand goes.
+
 ## Layout
 
 | Path | What |
