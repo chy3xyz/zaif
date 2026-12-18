@@ -190,7 +190,7 @@ def case_host(root):
           titles[:5])
 
     # A zeg pane still uses its own protocol, and ZAIF_PANE_ID wins over tmux.
-    zeg_log = os.path.join(root, "zeg-argv.txt")
+    zeg_log = os.path.join(root, "zaif-argv.txt")
     zeg = recorder("fake-zeg", zeg_log)
     env2 = Env(root, "host-zeg")
     env2.shared_config(port)
