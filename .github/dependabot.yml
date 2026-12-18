@@ -4,3 +4,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Major bumps of an action can change its inputs and runtime; review those
+    # by hand.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
