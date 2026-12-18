@@ -283,6 +283,414 @@ fn printParseFailure(err: ParseError, failure: ParseFailure) void {
     }
 }
 
+/// A command's exit code (or its chosen exit status on failure).
+const CommandRun = *const fn (alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8;
+
+/// One row of the subcommand dispatch table.
+const Command = struct {
+    name: []const u8,
+    description: []const u8,
+    matches: *const fn (args: *const Args) bool,
+    run: CommandRun,
+};
+
+/// Subcommands in dispatch order: when the args name several of them, the
+/// first match wins. --help has its own order in usage_lines.
+const commands = [_]Command{
+    .{
+        .name = "web",
+        .description = "browser gateway and per session access",
+        .matches = matchesWeb,
+        .run = runWeb,
+    },
+    .{
+        .name = "mcp",
+        .description = "the configured MCP servers and the tools they list",
+        .matches = matchesMcp,
+        .run = runMcp,
+    },
+    .{
+        .name = "persona",
+        .description = "show the persona file a run would read",
+        .matches = matchesPersona,
+        .run = runPersona,
+    },
+    .{
+        .name = "migrate",
+        .description = "upgrade session files to the current format",
+        .matches = matchesMigrate,
+        .run = runMigrate,
+    },
+    .{
+        .name = "export",
+        .description = "write a session (or all sessions) to a tar.gz archive",
+        .matches = matchesExport,
+        .run = runExport,
+    },
+    .{
+        .name = "import",
+        .description = "restore a session archive into this AI directory",
+        .matches = matchesImport,
+        .run = runImport,
+    },
+    .{
+        .name = "facet",
+        .description = "list the persona facets in <AI root>/facets",
+        .matches = matchesFacet,
+        .run = runFacet,
+    },
+    .{
+        .name = "log",
+        .description = "the life log: one line per finished task",
+        .matches = matchesLog,
+        .run = runLog,
+    },
+    .{
+        .name = "commands",
+        .description = "commands that have paid off before",
+        .matches = matchesCommands,
+        .run = runCommands,
+    },
+    .{
+        .name = "memory",
+        .description = "show the long-term memory index a run would read",
+        .matches = matchesMemory,
+        .run = runMemory,
+    },
+    .{
+        .name = "recall",
+        .description = "search memory, notes, transcript, life log and results",
+        .matches = matchesRecall,
+        .run = runRecall,
+    },
+    .{
+        .name = "skills",
+        .description = "list the skills a run would see, flag bad files",
+        .matches = matchesSkills,
+        .run = runSkills,
+    },
+    .{
+        .name = "stats",
+        .description = "spend across sessions",
+        .matches = matchesStats,
+        .run = runStats,
+    },
+    .{
+        .name = "list",
+        .description = "sessions",
+        .matches = matchesList,
+        .run = runList,
+    },
+    .{
+        .name = "attach",
+        .description = "attach another terminal to a running REPL",
+        .matches = matchesAttach,
+        .run = runAttach,
+    },
+    .{
+        .name = "capabilities",
+        .description = "the effective capability summary of a session",
+        .matches = matchesCapabilities,
+        .run = runCapabilities,
+    },
+    .{
+        .name = "guard",
+        .description = "the instruction guard: protected files and what changed last run",
+        .matches = matchesGuard,
+        .run = runGuard,
+    },
+};
+
+fn matchesWeb(args: *const Args) bool {
+    return args.web;
+}
+
+fn matchesMcp(args: *const Args) bool {
+    return args.mcp;
+}
+
+fn matchesPersona(args: *const Args) bool {
+    return args.persona;
+}
+
+fn matchesMigrate(args: *const Args) bool {
+    return args.migrate;
+}
+
+fn matchesExport(args: *const Args) bool {
+    return args.export_cmd;
+}
+
+fn matchesImport(args: *const Args) bool {
+    return args.import_cmd;
+}
+
+fn matchesFacet(args: *const Args) bool {
+    return args.facet;
+}
+
+fn matchesLog(args: *const Args) bool {
+    return args.log;
+}
+
+fn matchesCommands(args: *const Args) bool {
+    return args.commands;
+}
+
+fn matchesMemory(args: *const Args) bool {
+    return args.memory;
+}
+
+fn matchesRecall(args: *const Args) bool {
+    return args.recall;
+}
+
+fn matchesSkills(args: *const Args) bool {
+    return args.skills;
+}
+
+fn matchesStats(args: *const Args) bool {
+    return args.stats;
+}
+
+fn matchesList(args: *const Args) bool {
+    return args.list;
+}
+
+fn matchesAttach(args: *const Args) bool {
+    return args.attach;
+}
+
+fn matchesCapabilities(args: *const Args) bool {
+    return args.capabilities;
+}
+
+fn matchesGuard(args: *const Args) bool {
+    return args.guard;
+}
+
+/// Run the first command the parsed args select, then exit with its code.
+/// Returns when no table command matched: that is the task/REPL path.
+/// Command failures share one "zaif <name>: <error>" line; error.Reported is
+/// for commands that already printed a more specific message.
+fn dispatch(alloc: std.mem.Allocator, io: std.Io, args: *const Args) void {
+    for (commands) |cmd| {
+        if (!cmd.matches(args)) continue;
+        const code = cmd.run(alloc, io, args) catch |err| {
+            if (err != error.Reported) {
+                std.debug.print("zaif {s}: {s}\n", .{ cmd.name, @errorName(err) });
+            }
+            std.process.exit(1);
+        };
+        std.process.exit(code);
+    }
+}
+
+fn runWeb(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+
+    // Only --status needs the session list; the others work on the name
+    // given with --session.
+    var names: std.ArrayList([]const u8) = .empty;
+    if (!args.web_serve and !args.web_stop and !args.web_up and !args.web_down) {
+        const sessions = agent.listSessionInfos(arena.allocator(), io) catch |err| {
+            std.debug.print("zaif: cannot list sessions: {s}\n", .{@errorName(err)});
+            return error.Reported;
+        };
+        for (sessions) |s| names.append(arena.allocator(), s.name) catch return error.OutOfMemory;
+    }
+
+    try web.run(alloc, io, .{
+        .serve = args.web_serve,
+        .stop = args.web_stop,
+        .status = args.web_status,
+        .up = args.web_up,
+        .down = args.web_down,
+        .read_only = args.web_read_only,
+        .ip = args.web_ip orelse "127.0.0.1",
+        .port = args.web_port orelse 2010,
+        .public_url = args.web_public_url,
+        .base_path = args.web_base_path orelse "",
+        .max_connections = args.web_max_connections orelse 0,
+        .terminal_cmd = args.web_terminal_cmd,
+        .session = args.session,
+    }, names.items);
+    return 0;
+}
+
+fn runMcp(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try mcp.run(alloc, io, .{
+        .action = args.mcp_action,
+        .server = args.mcp_server,
+        .tool = args.mcp_tool,
+        .args_json = args.mcp_args,
+        .session = args.session,
+        .json = args.json,
+    });
+    return code;
+}
+
+fn runPersona(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try persona.run(alloc, io, .{
+        .session = args.session,
+        .json = args.json,
+        .init = args.init,
+    });
+    return code;
+}
+
+fn runMigrate(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try migrate.run(alloc, io, .{
+        .session = if (args.session_explicit) args.session else null,
+        .dry_run = args.migrate_dry_run,
+        .check_only = args.migrate_check,
+    });
+    return code;
+}
+
+fn runExport(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try export_mod.runExport(alloc, io, .{
+        .session = if (args.session_explicit) args.session else null,
+        .all = args.export_all,
+        .output = args.export_output,
+        .json = args.json,
+        .zaif_version = version,
+    });
+    return code;
+}
+
+fn runImport(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const file = args.import_file orelse {
+        std.debug.print("zaif import: needs an archive file (zaif import FILE [--session NAME] [--force])\n", .{});
+        return 2;
+    };
+    const code = try export_mod.runImport(alloc, io, .{
+        .file = file,
+        .rename = if (args.session_explicit) args.session else null,
+        .force = args.force,
+        .json = args.json,
+    });
+    return code;
+}
+
+fn runFacet(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try facet.run(alloc, io, .{
+        .action = args.facet_action,
+        .name = args.facet_name,
+        .session = if (args.session_explicit) args.session else null,
+        .json = args.json,
+    });
+    return code;
+}
+
+fn runLog(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try lifelog.run(alloc, io, .{
+        .session = if (args.session_explicit) args.session else null,
+        .json = args.json,
+        .limit = args.log_limit,
+    });
+    return code;
+}
+
+fn runCommands(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try registry.run(alloc, io, .{ .json = args.json });
+    return code;
+}
+
+fn runMemory(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try memory.run(alloc, io, .{
+        .session = args.session,
+        .json = args.json,
+        .init = args.init,
+    });
+    return code;
+}
+
+fn runRecall(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const query = std.mem.join(alloc, " ", args.recall_terms.items) catch return error.OutOfMemory;
+    defer alloc.free(query);
+    const code = try recall.run(alloc, io, .{
+        .query = query,
+        .session = args.session,
+        .json = args.json,
+        .limit = args.log_limit,
+    });
+    return code;
+}
+
+fn runSkills(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try skills.run(alloc, io, .{
+        .session = if (args.session.len > 0 and !std.mem.eql(u8, args.session, "default")) args.session else if (args.session_explicit) args.session else null,
+        .json = args.json,
+        .check_only = args.skills_check,
+    });
+    return code;
+}
+
+fn runStats(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const sessions = agent.listSessionInfos(arena.allocator(), io) catch |err| {
+        std.debug.print("zaif: cannot read sessions: {s}\n", .{@errorName(err)});
+        return error.Reported;
+    };
+    if (args.json) {
+        printStatsJson(arena.allocator(), sessions);
+    } else {
+        printStatsText(arena.allocator(), sessions);
+    }
+    return 0;
+}
+
+fn runList(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const sessions = agent.listSessionInfos(arena.allocator(), io) catch |err| {
+        std.debug.print("zaif: cannot list sessions: {s}\n", .{@errorName(err)});
+        return error.Reported;
+    };
+    if (args.json) {
+        printSessionsJson(arena.allocator(), sessions);
+        return 0;
+    }
+    if (sessions.len == 0) {
+        stdoutPrint("no sessions yet (start one with zaif -p \"task\")\n", .{});
+    } else {
+        for (sessions) |s| {
+            if (s.model.len == 0) {
+                stdoutPrint("{s}\t(no runs yet)\n", .{s.name});
+            } else if (s.cost_known) {
+                stdoutPrint("{s}\t{s}\tturn {d}\t${d:.2}\n", .{ s.name, s.model, s.turns, s.cost_usd });
+            } else {
+                stdoutPrint("{s}\t{s}\tturn {d}\tcost n/a\n", .{ s.name, s.model, s.turns });
+            }
+        }
+    }
+    return 0;
+}
+
+fn runAttach(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try attach.run(alloc, io, args.session);
+    return code;
+}
+
+fn runCapabilities(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try capabilities.run(alloc, io, .{
+        .session = args.session,
+        .json = args.json,
+    });
+    return code;
+}
+
+fn runGuard(alloc: std.mem.Allocator, io: std.Io, args: *const Args) anyerror!u8 {
+    const code = try guard.run(alloc, io, .{
+        .session = args.session,
+        .json = args.json,
+    });
+    return code;
+}
+
 pub fn main(minimal: std.process.Init.Minimal) !void {
     const alloc = std.heap.c_allocator;
 
@@ -313,255 +721,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
     defer threaded.deinit();
     const io = threaded.io();
 
-    if (args.web) {
-        var arena = std.heap.ArenaAllocator.init(alloc);
-        defer arena.deinit();
-
-        // Only --status needs the session list; the others work on the name
-        // given with --session.
-        var names: std.ArrayList([]const u8) = .empty;
-        if (!args.web_serve and !args.web_stop and !args.web_up and !args.web_down) {
-            const sessions = agent.listSessionInfos(arena.allocator(), io) catch |err| {
-                std.debug.print("zaif: cannot list sessions: {s}\n", .{@errorName(err)});
-                std.process.exit(1);
-            };
-            for (sessions) |s| names.append(arena.allocator(), s.name) catch return error.OutOfMemory;
-        }
-
-        web.run(alloc, io, .{
-            .serve = args.web_serve,
-            .stop = args.web_stop,
-            .status = args.web_status,
-            .up = args.web_up,
-            .down = args.web_down,
-            .read_only = args.web_read_only,
-            .ip = args.web_ip orelse "127.0.0.1",
-            .port = args.web_port orelse 2010,
-            .public_url = args.web_public_url,
-            .base_path = args.web_base_path orelse "",
-            .max_connections = args.web_max_connections orelse 0,
-            .terminal_cmd = args.web_terminal_cmd,
-            .session = args.session,
-        }, names.items) catch |err| {
-            std.debug.print("zaif web: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        return;
-    }
-
-    if (args.mcp) {
-        const code = mcp.run(alloc, io, .{
-            .action = args.mcp_action,
-            .server = args.mcp_server,
-            .tool = args.mcp_tool,
-            .args_json = args.mcp_args,
-            .session = args.session,
-            .json = args.json,
-        }) catch |err| {
-            std.debug.print("zaif mcp: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.persona) {
-        const code = persona.run(alloc, io, .{
-            .session = args.session,
-            .json = args.json,
-            .init = args.init,
-        }) catch |err| {
-            std.debug.print("zaif persona: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.migrate) {
-        const code = migrate.run(alloc, io, .{
-            .session = if (args.session_explicit) args.session else null,
-            .dry_run = args.migrate_dry_run,
-            .check_only = args.migrate_check,
-        }) catch |err| {
-            std.debug.print("zaif migrate: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.export_cmd) {
-        const code = export_mod.runExport(alloc, io, .{
-            .session = if (args.session_explicit) args.session else null,
-            .all = args.export_all,
-            .output = args.export_output,
-            .json = args.json,
-            .zaif_version = version,
-        }) catch |err| {
-            std.debug.print("zaif export: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.import_cmd) {
-        const file = args.import_file orelse {
-            std.debug.print("zaif import: needs an archive file (zaif import FILE [--session NAME] [--force])\n", .{});
-            std.process.exit(2);
-        };
-        const code = export_mod.runImport(alloc, io, .{
-            .file = file,
-            .rename = if (args.session_explicit) args.session else null,
-            .force = args.force,
-            .json = args.json,
-        }) catch |err| {
-            std.debug.print("zaif import: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.facet) {
-        const code = facet.run(alloc, io, .{
-            .action = args.facet_action,
-            .name = args.facet_name,
-            .session = if (args.session_explicit) args.session else null,
-            .json = args.json,
-        }) catch |err| {
-            std.debug.print("zaif facet: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.log) {
-        const code = lifelog.run(alloc, io, .{
-            .session = if (args.session_explicit) args.session else null,
-            .json = args.json,
-            .limit = args.log_limit,
-        }) catch |err| {
-            std.debug.print("zaif log: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.commands) {
-        const code = registry.run(alloc, io, .{ .json = args.json }) catch |err| {
-            std.debug.print("zaif commands: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.memory) {
-        const code = memory.run(alloc, io, .{
-            .session = args.session,
-            .json = args.json,
-            .init = args.init,
-        }) catch |err| {
-            std.debug.print("zaif memory: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.recall) {
-        const query = std.mem.join(alloc, " ", args.recall_terms.items) catch return error.OutOfMemory;
-        defer alloc.free(query);
-        const code = recall.run(alloc, io, .{
-            .query = query,
-            .session = args.session,
-            .json = args.json,
-            .limit = args.log_limit,
-        }) catch |err| {
-            std.debug.print("zaif recall: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.skills) {
-        const code = skills.run(alloc, io, .{
-            .session = if (args.session.len > 0 and !std.mem.eql(u8, args.session, "default")) args.session else if (args.session_explicit) args.session else null,
-            .json = args.json,
-            .check_only = args.skills_check,
-        }) catch |err| {
-            std.debug.print("zaif skills: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.stats) {
-        var arena = std.heap.ArenaAllocator.init(alloc);
-        defer arena.deinit();
-        const sessions = agent.listSessionInfos(arena.allocator(), io) catch |err| {
-            std.debug.print("zaif: cannot read sessions: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        if (args.json) {
-            printStatsJson(arena.allocator(), sessions);
-        } else {
-            printStatsText(arena.allocator(), sessions);
-        }
-        return;
-    }
-
-    if (args.list) {
-        var arena = std.heap.ArenaAllocator.init(alloc);
-        defer arena.deinit();
-        const sessions = agent.listSessionInfos(arena.allocator(), io) catch |err| {
-            std.debug.print("zaif: cannot list sessions: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        if (args.json) {
-            printSessionsJson(arena.allocator(), sessions);
-            return;
-        }
-        if (sessions.len == 0) {
-            stdoutPrint("no sessions yet (start one with zaif -p \"task\")\n", .{});
-        } else {
-            for (sessions) |s| {
-                if (s.model.len == 0) {
-                    stdoutPrint("{s}\t(no runs yet)\n", .{s.name});
-                } else if (s.cost_known) {
-                    stdoutPrint("{s}\t{s}\tturn {d}\t${d:.2}\n", .{ s.name, s.model, s.turns, s.cost_usd });
-                } else {
-                    stdoutPrint("{s}\t{s}\tturn {d}\tcost n/a\n", .{ s.name, s.model, s.turns });
-                }
-            }
-        }
-        return;
-    }
-
-    if (args.attach) {
-        const code = attach.run(alloc, io, args.session) catch |err| {
-            std.debug.print("zaif attach: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.capabilities) {
-        const code = capabilities.run(alloc, io, .{
-            .session = args.session,
-            .json = args.json,
-        }) catch |err| {
-            std.debug.print("zaif capabilities: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
-
-    if (args.guard) {
-        const code = guard.run(alloc, io, .{
-            .session = args.session,
-            .json = args.json,
-        }) catch |err| {
-            std.debug.print("zaif guard: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        std.process.exit(code);
-    }
+    dispatch(alloc, io, &args);
 
     const code = agent.run(alloc, io, .{
         .session_name = args.session,
@@ -580,52 +740,62 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
     std.process.exit(code);
 }
 
+/// One row of the --help USAGE block. "command" ties the row to the dispatch
+/// table so a test can check that every command still has help. For a
+/// command's main row the description is the same string as Command.description.
+const UsageLine = struct {
+    usage: []const u8,
+    description: []const u8,
+    command: ?[]const u8 = null,
+    same_line: bool = false,
+    column: u8 = 31,
+};
+
+/// The --help USAGE block in display order. Rows that do not fit their
+/// description on the same line put it on the next line at column 31.
+const usage_lines = [_]UsageLine{
+    .{ .usage = "zaif -p \"TASK\" [OPTIONS]", .description = "one task, then exit", .same_line = true },
+    .{ .usage = "zaif", .description = "interactive REPL", .same_line = true },
+    .{ .command = "list", .usage = "zaif --list [--json]", .description = "sessions", .same_line = true },
+    .{ .command = "stats", .usage = "zaif --stats [--json]", .description = "spend across sessions", .same_line = true },
+    .{ .command = "skills", .usage = "zaif skills [--json] [--check] [--session NAME]", .description = "list the skills a run would see, flag bad files" },
+    .{ .command = "persona", .usage = "zaif persona [--session NAME] [--json]", .description = "show the persona file a run would read" },
+    .{ .command = "persona", .usage = "zaif persona --init [--session NAME]", .description = "write a starter persona.md for that session" },
+    .{ .command = "memory", .usage = "zaif memory [--session NAME] [--json]", .description = "show the long-term memory index a run would read" },
+    .{ .command = "memory", .usage = "zaif memory --init [--session NAME]", .description = "write a starter memory index for that session" },
+    .{ .command = "recall", .usage = "zaif recall QUERY [--json] [--limit N] [--session NAME]", .description = "search memory, notes, transcript, life log and results" },
+    .{ .command = "facet", .usage = "zaif facet list [--json] [--session NAME]", .description = "list the persona facets in <AI root>/facets" },
+    .{ .command = "facet", .usage = "zaif facet init NAME", .description = "write a starter facet file", .same_line = true },
+    .{ .command = "facet", .usage = "zaif facet use NAME [--session NAME]", .description = "set the facet of that session (shared memory)" },
+    .{ .command = "log", .usage = "zaif log [--json] [--limit N] [--session NAME]", .description = "the life log: one line per finished task" },
+    .{ .command = "commands", .usage = "zaif commands [--json]", .description = "commands that have paid off before", .same_line = true, .column = 30 },
+    .{ .usage = "zaif --rm NAME", .description = "delete a session", .same_line = true },
+    .{ .command = "attach", .usage = "zaif attach --session NAME", .description = "attach another terminal to a running REPL", .same_line = true },
+    .{ .command = "migrate", .usage = "zaif migrate [--session NAME] [--dry-run] [--check]", .description = "upgrade session files to the current format" },
+    .{ .command = "export", .usage = "zaif export [--session NAME] [--all] [-o FILE] [--json]", .description = "write a session (or all sessions) to a tar.gz archive" },
+    .{ .command = "import", .usage = "zaif import FILE [--session NAME] [--force] [--json]", .description = "restore a session archive into this AI directory" },
+    .{ .command = "web", .usage = "zaif web --status", .description = "browser gateway and per session access", .same_line = true },
+    .{ .command = "capabilities", .usage = "zaif capabilities [--session NAME] [--json]", .description = "the effective capability summary of a session" },
+    .{ .command = "guard", .usage = "zaif guard [--session NAME] [--json]", .description = "the instruction guard: protected files and what changed last run" },
+    .{ .command = "mcp", .usage = "zaif mcp list [--json] [--session NAME]", .description = "the configured MCP servers and the tools they list" },
+    .{ .command = "mcp", .usage = "zaif mcp call SERVER TOOL [--args JSON]", .description = "call one MCP tool; prints its text, exits 1 on isError" },
+};
+
+const help_spaces = "                               ";
+
+fn printUsageLine(line: UsageLine) void {
+    if (line.same_line) {
+        const gap: usize = @as(usize, line.column) - 2 - line.usage.len;
+        stdoutPrint("  {s}{s}{s}\n", .{ line.usage, help_spaces[0..gap], line.description });
+    } else {
+        stdoutPrint("  {s}\n{s}{s}\n", .{ line.usage, help_spaces[0..], line.description });
+    }
+}
+
 fn printHelp() void {
+    stdoutPrint("zaif {s} - a terminal-based personal AI agent.\n\nUSAGE:\n", .{version});
+    for (usage_lines) |line| printUsageLine(line);
     stdoutPrint(
-        \\zaif {s} - a terminal-based personal AI agent.
-        \\
-        \\USAGE:
-        \\  zaif -p "TASK" [OPTIONS]     one task, then exit
-        \\  zaif                         interactive REPL
-        \\  zaif --list [--json]         sessions
-        \\  zaif --stats [--json]        spend across sessions
-        \\  zaif skills [--json] [--check] [--session NAME]
-        \\                               list the skills a run would see, flag bad files
-        \\  zaif persona [--session NAME] [--json]
-        \\                               show the persona file a run would read
-        \\  zaif persona --init [--session NAME]
-        \\                               write a starter persona.md for that session
-        \\  zaif memory [--session NAME] [--json]
-        \\                               show the long-term memory index a run would read
-        \\  zaif memory --init [--session NAME]
-        \\                               write a starter memory index for that session
-        \\  zaif recall QUERY [--json] [--limit N] [--session NAME]
-        \\                               search memory, notes, transcript, life log and results
-        \\  zaif facet list [--json] [--session NAME]
-        \\                               list the persona facets in <AI root>/facets
-        \\  zaif facet init NAME         write a starter facet file
-        \\  zaif facet use NAME [--session NAME]
-        \\                               set the facet of that session (shared memory)
-        \\  zaif log [--json] [--limit N] [--session NAME]
-        \\                               the life log: one line per finished task
-        \\  zaif commands [--json]      commands that have paid off before
-        \\  zaif --rm NAME               delete a session
-        \\  zaif attach --session NAME   attach another terminal to a running REPL
-        \\  zaif migrate [--session NAME] [--dry-run] [--check]
-        \\                               upgrade session files to the current format
-        \\  zaif export [--session NAME] [--all] [-o FILE] [--json]
-        \\                               write a session (or all sessions) to a tar.gz archive
-        \\  zaif import FILE [--session NAME] [--force] [--json]
-        \\                               restore a session archive into this AI directory
-        \\  zaif web --status            browser gateway and per session access
-        \\  zaif capabilities [--session NAME] [--json]
-        \\                               the effective capability summary of a session
-        \\  zaif guard [--session NAME] [--json]
-        \\                               the instruction guard: protected files and what changed last run
-        \\  zaif mcp list [--json] [--session NAME]
-        \\                               the configured MCP servers and the tools they list
-        \\  zaif mcp call SERVER TOOL [--args JSON]
-        \\                               call one MCP tool; prints its text, exits 1 on isError
         \\
         \\ATTACH (zaif attach):
         \\      --session NAME     session of the running REPL (default: default)
@@ -701,7 +871,7 @@ fn printHelp() void {
         \\writes and network. Read the README before pointing it at anything you
         \\would not run yourself.
         \\
-    , .{version});
+    , .{});
 }
 
 fn printStatsText(alloc: std.mem.Allocator, sessions: []const agent.SessionInfo) void {
@@ -1100,4 +1270,39 @@ test "zaif main parses the mcp list and call commands" {
     try std.testing.expectEqualStrings("read_file", call.mcp_tool.?);
     try std.testing.expectEqualStrings("{\"path\":\"/tmp\"}", call.mcp_args.?);
     try std.testing.expect(call.prompt == null);
+}
+
+test "zaif main command table is unique and has a usage line" {
+    for (commands, 0..) |cmd, i| {
+        for (commands[i + 1 ..]) |other| {
+            try std.testing.expect(!std.mem.eql(u8, cmd.name, other.name));
+        }
+        var has_usage = false;
+        var has_description = false;
+        for (usage_lines) |line| {
+            const name = line.command orelse continue;
+            if (!std.mem.eql(u8, name, cmd.name)) continue;
+            has_usage = true;
+            if (std.mem.eql(u8, line.description, cmd.description)) has_description = true;
+        }
+        try std.testing.expect(has_usage);
+        try std.testing.expect(has_description);
+    }
+
+    for (usage_lines) |line| {
+        const name = line.command orelse continue;
+        var known = false;
+        for (commands) |cmd| {
+            if (std.mem.eql(u8, cmd.name, name)) {
+                known = true;
+                break;
+            }
+        }
+        try std.testing.expect(known);
+    }
+
+    // Inline descriptions have room after the usage text.
+    for (usage_lines) |line| {
+        if (line.same_line) try std.testing.expect(@as(usize, line.column) > 2 + line.usage.len);
+    }
 }
