@@ -42,6 +42,7 @@ testing kept regressing:
   export     a session archive round-trips to a new AI directory, lists, runs again, refuses collisions and traversal
   attach     a second terminal attaches to a running REPL over its local socket
   capabilities  the effective capability summary: sandbox none, workdir, limits, env filter, web, attach
+  sandbox     the bash sandbox: workspace writes stay in bounds, read-only denies writes
   guard      the instruction guard: a bash call that writes a skill is warned about and listed by zaif guard
   release    tools/release.sh builds a named target's archive, layout and sha256
   install    install.sh: target detection for four hosts, dry-run URLs, a checksum-verified install
@@ -2701,6 +2702,153 @@ def case_capabilities(root):
     return None
 
 
+def case_sandbox(root):
+    """The bash sandbox: workspace writes stay in bounds, read-only denies writes."""
+    print("sandbox")
+    helper = "sandbox-exec" if sys.platform == "darwin" else "bwrap"
+    if not shutil.which(helper):
+        print("  skip: %s is not on PATH" % helper)
+        return None
+
+    env = Env(root, "sandbox")
+
+    def tool_outputs():
+        return "\n".join(i.get("content", "") for i in env.transcript() if i.get("role") == "tool")
+
+    work = os.path.join(root, "work-sandbox")
+    os.makedirs(work, exist_ok=True)
+    with open(os.path.join(work, "probe.txt"), "w") as f:
+        f.write("probe-content\n")
+    inside = os.path.join(work, "sandbox-inside.txt")
+    outside = os.path.join(root, "sandbox-outside.txt")
+    readonly = os.path.join(work, "sandbox-readonly.txt")
+    tmpfile = os.path.join("/tmp", "zaif-sandbox-smoke-%d.txt" % os.getpid())
+    output_file = os.path.join(env.dir, "log", "outputs", "sandbox-write.txt")
+    for path in (inside, outside, readonly, tmpfile, output_file):
+        if os.path.exists(path):
+            os.remove(path)
+
+    # A loopback listener: the sandboxed command must not reach it unless
+    # sandbox_network is on.
+    import socket
+    import threading
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(0.2)
+    net_port = listener.getsockname()[1]
+    stop = threading.Event()
+
+    def accept_loop():
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+                conn.close()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    thread = threading.Thread(target=accept_loop, daemon=True)
+    thread.start()
+    try:
+        connect = ("python3 -c 'import socket; s=socket.socket(); s.settimeout(2); "
+                   "s.connect((\"127.0.0.1\", %d)); print(\"NET-CONNECTED\")' 2>&1; echo net-rc=$?" % net_port)
+        _, port, log = start_server(root, "sandbox", [
+            {"kind": "tool", "calls": [{"name": "bash", "args": {
+                "command": "printf inside > sandbox-inside.txt; echo inside-rc=$?; "
+                           "printf tmp > '%s'; echo tmp-rc=$?; "
+                           "printf out > '%s'; echo outputs-rc=$?; "
+                           "printf outside > '%s'; echo outside-rc=$?; cat probe.txt; %s"
+                           % (tmpfile, output_file, outside, connect),
+                "description": "write inside and outside the workdir"}}]},
+            {"kind": "text", "text": "workspace run done"},
+            {"kind": "tool", "calls": [{"name": "bash", "args": {
+                "command": "printf no > sandbox-readonly.txt; echo ro-rc=$?; cat probe.txt",
+                "description": "try a write in read-only mode"}}]},
+            {"kind": "text", "text": "read-only run done"},
+            {"kind": "tool", "calls": [{"name": "bash", "args": {
+                "command": connect,
+                "description": "connect after allowing the network"}}]},
+            {"kind": "text", "text": "network run done"},
+            {"kind": "tool", "calls": [{"name": "bash", "args": {
+                "command": "echo SHOULD-NOT-RUN",
+                "description": "try a command without the helper"}}]},
+            {"kind": "text", "text": "missing helper done"},
+        ])
+        env.shared_config(port, sandbox="workspace", sandbox_network=False)
+
+        proc = env.run("Write inside and outside the workdir.", work)
+        check("workspace run exits 0", proc.returncode == 0, proc.stderr[-300:])
+        check("a write inside the workdir succeeds", os.path.exists(inside) and open(inside).read() == "inside")
+        check("a write outside the workdir is denied", not os.path.exists(outside))
+        check("workspace mode allows /tmp and the session outputs dir",
+              os.path.exists(tmpfile) and os.path.exists(output_file))
+        check("workspace mode can still read the workdir", "probe-content" in json.dumps(env.transcript()))
+        system = requests_of(log)[0]["body"]["messages"][0]["content"]
+        check("the prompt says the sandbox is on, its writes and its network",
+              "sandboxed (workspace)" in system and "writes are limited to the workdir" in system
+              and "network is off" in system, system[:500])
+        check("the default sandbox has network off", "NET-CONNECTED" not in tool_outputs())
+        cap = env.cli("capabilities", "--session", "sandbox", "--json")
+        try:
+            doc = json.loads(cap.stdout)
+        except ValueError:
+            doc = {}
+        check("capabilities reports the configured sandbox", doc.get("sandbox") == "workspace", str(doc)[:200])
+        check("capabilities reports network off, the helper and that it is found",
+              doc.get("sandbox_network") is False and doc.get("sandbox_helper") == helper
+              and doc.get("sandbox_helper_found") is True, str(doc)[:300])
+        text = env.cli("capabilities", "--session", "sandbox").stdout
+        check("the text summary names the sandbox", "sandbox: workspace" in text, text[:300])
+
+        cfg_path = os.path.join(env.dir, "config.json")
+        with open(cfg_path) as f:
+            cfg = json.load(f)
+        cfg["sandbox"] = "read-only"
+        with open(cfg_path, "w") as f:
+            json.dump(cfg, f)
+        proc = env.run("Now try a write with the sandbox read-only.", work)
+        check("read-only run exits 0", proc.returncode == 0, proc.stderr[-300:])
+        check("read-only denies a write inside the workdir", not os.path.exists(readonly))
+        check("read-only still reads", "probe-content" in json.dumps(env.transcript()))
+        system = requests_of(log)[2]["body"]["messages"][0]["content"]
+        check("the prompt says read-only", "sandboxed (read-only)" in system, system[:500])
+
+        cfg["sandbox"] = "workspace"
+        cfg["sandbox_network"] = True
+        with open(cfg_path, "w") as f:
+            json.dump(cfg, f)
+        proc = env.run("Now the sandbox allows the network.", work)
+        check("network-allowed run exits 0", proc.returncode == 0, proc.stderr[-300:])
+        check("sandbox_network true allows a loopback connection",
+              "NET-CONNECTED" in tool_outputs())
+        system = requests_of(log)[4]["body"]["messages"][0]["content"]
+        check("the prompt says network on", "network is on" in system, system[:500])
+
+        # The helper is looked up on the bash tool's PATH. Without it the call
+        # must fail with an explanation, not fall back to an unsandboxed shell.
+        shadow = os.path.join(root, "sandbox-shadow-bin")
+        os.makedirs(shadow, exist_ok=True)
+        bash_link = os.path.join(shadow, "bash")
+        if not os.path.exists(bash_link):
+            os.symlink(shutil.which("bash"), bash_link)
+        e = env.env()
+        e["PATH"] = shadow
+        proc = subprocess.run([ZAIF, "-p", "Try a command without the helper on PATH.",
+                               "--session", "sandbox", "--workdir", work], env=e, cwd=work,
+                              capture_output=True, text=True, timeout=90)
+        check("a missing helper still exits 0 after the error result", proc.returncode == 0, proc.stderr[-300:])
+        dumped = tool_outputs()
+        check("a missing helper is an error result, not an unsandboxed run",
+              helper + " on PATH" in dumped and "the command was not run" in dumped
+              and "SHOULD-NOT-RUN" not in dumped, dumped[-400:])
+    finally:
+        stop.set()
+        listener.close()
+    return None
+
 def case_guard(root):
     """The instruction guard reports a bash call that edits a skill file and zaif guard lists it."""
     print("guard")
@@ -3371,6 +3519,7 @@ CASES = {
     "export": case_export,
     "attach": case_attach,
     "capabilities": case_capabilities,
+    "sandbox": case_sandbox,
     "guard": case_guard,
     "release": case_release,
     "provider-options": case_provider_options,

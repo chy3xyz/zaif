@@ -43,6 +43,7 @@ Two layers, both run against the real `zaif` binary:
 | export | a session archive round-trips into a new AI directory, `--list` sees it and a run continues; collision/--force, `--session` rename, `--all`, and traversal rejection |
 | attach | a running REPL serves an owner-only socket; a second CLI attaches while the lock is held, sees the reply, sends a task; Ctrl+D detaches and the socket goes away on exit |
 | capabilities | `zaif capabilities`: the effective summary in text and `--json` (sandbox none, workdir, limits, env filter, web channel, attach socket) |
+| sandbox | bash sandbox: `workspace` writes inside the workdir and not outside it, `read-only` denies writes, the prompt line and the capability summary name the mode, network is off by default and `sandbox_network: true` allows it, a missing helper refuses the call (skipped without sandbox-exec/bwrap) |
 | guard | the instruction guard: a bash call that writes a skill file warns on stderr, lands in the life log and `zaif guard --json`, a quiet run clears it, and `guard_instructions: false` turns it off |
 | release | `tools/release.sh` packages the named target with the binary and the three docs, passes ReleaseSafe/target/version to zig, and writes a matching `.sha256` |
 | install | `install.sh` passes `sh -n`, detects the target for the four fake-`uname` hosts, prints the right asset/URL in `--dry-run` without the network, and installs from a fake curl only after the sha256 matches |

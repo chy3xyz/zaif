@@ -95,15 +95,25 @@ The agent should be able to grow its own command surface:
   memory, config.json, autocli adapters) and after each bash call it reports
   a changed one on stderr, in the life log and in `zaif guard [--json]`.
   It detects; it does not block,
-- next: a real capability boundary — a sandbox or a separate account — so
+- now: an optional OS sandbox for the bash tool: `sandbox: "workspace"`
+  limits file writes to the workdir, `/tmp` and the session's outputs dir and
+  `"read-only"` denies writes; `sandbox_network` is off by default. macOS uses
+  `sandbox-exec`, Linux `bwrap`, and a missing helper fails the call instead of
+  running unsandboxed. The prompt says which mode is on and `zaif
+  capabilities` reports it. It covers direct file writes and network of the
+  bash child tree only; reads, process execution and the zaif process itself
+  are outside it,
+- next: finer-grained allowed paths and a separate account recipe, so
   self-extension does not become self-modification of the agent's own trust
   model.
 
 ## What zaif is not
 
 - Not a chat app with a terminal theme. The transcript is operational memory.
-- Not a sandbox. The bash tool runs as the user; isolation is the container or
-  account you chose, and the docs say so.
+- Not a sandbox by default. The bash tool runs as the user; the optional
+  `sandbox` mode bounds its direct writes and network, but reads, processes and
+  the zaif process itself are outside it. Isolation is the container or account
+  you chose, and the docs say so.
 - Not a FreeHand clone. The interaction model is inspired by FreeHand; no code,
   assets or branding are used.
 
@@ -140,7 +150,8 @@ The agent should be able to grow its own command surface:
    `state/meta.json` carry format 1, older sessions still load, and
    `zaif migrate` upgrades them with backups. The capability model is
    [capabilities.md](capabilities.md): the bash tool's authority (the
-   invoking user, no sandbox, no confirmation), what enters the prompt and
+   invoking user, no confirmation; the optional bash sandbox is described
+   there too), what enters the prompt and
    how far to trust it, the web gateway and the attach socket, and every
    limit with where it is enforced; `zaif capabilities [--session NAME]
    [--json]` prints a session's effective summary. A facet can also be picked
@@ -177,4 +188,8 @@ template and issue templates live under `packaging/homebrew/` and
 8. **1.3 (shipped)** — harness hooks: user shell commands around each bash tool
    call (`pre_bash` can block and shows its output; `post_bash` appends output
    and sees `ZAIF_EXIT` and `ZAIF_ELAPSED_MS`), with a timeout and bounded
-   output, off by default.
+   output, off by default. The optional bash sandbox: `sandbox: "workspace"` or
+   `"read-only"` with `sandbox_network`; macOS `sandbox-exec`, Linux `bwrap`;
+   a helper that is missing or a mode that is invalid refuses the bash call
+   rather than running it unsandboxed; `zaif capabilities` and one prompt line
+   report the effective settings.

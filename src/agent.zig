@@ -47,6 +47,7 @@ const attach = @import("attach.zig");
 const guard = @import("guard.zig");
 const hooks = @import("hooks.zig");
 const host = @import("host.zig");
+const sandbox = @import("sandbox.zig");
 
 pub const Config = config.Config;
 const getStr = config.getStr;
@@ -1199,8 +1200,10 @@ fn runTask(ctx: *Ctx) !TaskResult {
                         .seq = seq,
                         .max_chars = cfg.tool_output_max_chars,
                         .environ = ctx.environ,
+                        .sandbox = cfg.sandbox,
+                        .sandbox_network = cfg.sandbox_network,
                     }) catch |err| {
-                        result_text = try std.fmt.allocPrint(a, "[error] failed to run bash: {s}", .{@errorName(err)});
+                        result_text = try sandbox.failureText(a, err, cfg.sandbox);
                         failed = true;
                         break :blk2;
                     };
@@ -2070,7 +2073,11 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         null
     else
         try loadProjectInstructions(alloc, io, cfg.workdir.?, cfg.project_file, cfg.project_max_chars);
-    const prompt_lead = try renderPrompt(alloc, paths.transcript, cfg.workdir.?, tools_note);
+    const sandbox_note: []const u8 = if (sandbox.parseMode(cfg.sandbox)) |m|
+        try sandbox.promptNote(alloc, m, cfg.sandbox_network)
+    else
+        try std.fmt.allocPrint(alloc, "The sandbox setting \"{s}\" is not valid (use off, read-only or workspace): bash commands will be refused.\n", .{cfg.sandbox});
+    const prompt_lead = try renderPrompt(alloc, paths.transcript, cfg.workdir.?, tools_note, sandbox_note);
     const prompt_tail: []const u8 = if (project) |note| blk: {
         stderrPrint("[harness] project instructions: {s} ({d} chars{s})\n", .{
             note.path,
@@ -2403,6 +2410,7 @@ test "a prompt rebuild picks up the facet and the shared memory store" {
 test {
     _ = @import("changes.zig");
     _ = @import("bash_tool.zig");
+    _ = @import("sandbox.zig");
     _ = @import("config.zig");
     _ = @import("context.zig");
     _ = @import("interrupt.zig");

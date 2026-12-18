@@ -68,9 +68,16 @@ summary for a session.
 `zaif` runs with the permissions of the user who started it, and it does not
 ask before acting:
 
-- The bash tool runs arbitrary commands (`bash -lc`) in the workdir, with no
-  sandbox, no allow-list and no confirmation prompt. A model error or a prompt
-  injection is a command running as you.
+- By default the bash tool runs arbitrary commands (`bash -lc`) in the
+  workdir, with no sandbox, no allow-list and no confirmation prompt. A model
+  error or a prompt injection is a command running as you. `sandbox:`
+  `"workspace"` (writes only in the workdir, `/tmp` and the session's outputs
+  dir) or `"read-only"` (no writes), with `sandbox_network` false by default,
+  adds an OS boundary around the bash child (`sandbox-exec` on macOS, `bwrap`
+  on Linux); a missing helper refuses the call instead of falling back to an
+  unsandboxed shell. It bounds direct writes and network only: reads, process
+  execution and other processes acting for the command are outside it.
+  [capabilities.md](capabilities.md#the-bash-sandbox) has the exact model.
 - `AGENTS.md` from the project and its parents is added to the system prompt
   (see below), so a cloned repository can give the model instructions. Review
   that file before running the agent in a checkout you do not trust, or pass
@@ -86,9 +93,9 @@ ask before acting:
   the configured `api_base`; only point `api_base` at a host you trust. The API
   key itself is never written to the transcript or printed.
 
-For untrusted code, run the agent (or its workdir) inside a container or under
-a separate user account; the agent itself does not restrict what the tool can
-reach.
+The sandbox is off by default. For untrusted code, run the agent (or its
+workdir) inside a container or under a separate user account; even with the
+bash sandbox on it is not a full security sandbox.
 
 The instruction guard (`guard_instructions`, default true) snapshots the files
 that shape what the agent is told before each task — the persona or facet,
@@ -101,7 +108,8 @@ snapshot in `<session>/state/guard.json`; `zaif guard [--json] [--session
 NAME]` shows what is protected and what changed last run. This is detection
 after the fact, not enforcement: nothing is blocked or reverted, a command can
 edit a file between two snapshots, and the real boundary is still the OS
-account, container or VM.
+account, container or VM (the optional bash sandbox limits direct writes and
+network when it is on).
 
 Hooks (`hooks` in `config.json`) are your own shell commands around a bash
 tool call. They run with your authority and are not a sandbox; a `pre_bash`
@@ -545,6 +553,8 @@ directory (see above), field by field.
 | `workdir` | current directory | Where the bash tool runs |
 | `bash_timeout_s` | `120` | Per-command timeout; the process group is killed |
 | `tool_output_max_chars` | `40000` | Tool output cap before the middle is cut |
+| `sandbox` | `off` | OS sandbox around the bash tool: `off`, `read-only` (no file writes) or `workspace` (writes only under the workdir, `/tmp` and the session's outputs dir); uses `sandbox-exec` on macOS and `bwrap` on Linux |
+| `sandbox_network` | `false` | Let the sandboxed bash child use the network (the default denies it); ignored when `sandbox` is `off` |
 | `max_turns` | `1000` | Turn cap; the run exits 1 at the limit |
 | `max_cost_usd` | `0` | Stop before the next request once the session has spent this much USD (0 = no limit) |
 | `request_max_retries` | `4` | Retries on 408/409/429/5xx and connection errors, 1s, 2s, 3s... |
@@ -849,10 +859,10 @@ over 200 characters, or a file over 2 KB; `--json` gives the same as JSON and
 key.
 
 **Trust.** `project_skills_dir` is off unless you set it. Files there enter the
-system prompt, and the agent runs commands as your user with no sandbox, so point
-it only at repositories you trust — the same level of trust as the project
-instruction file (`AGENTS.md`), which is loaded from the working directory by
-default.
+system prompt, and the agent runs commands with your authority (the optional
+bash sandbox only limits direct writes and network), so point it only at
+repositories you trust — the same level of trust as the project instruction
+file (`AGENTS.md`), which is loaded from the working directory by default.
 
 ## Testing
 
@@ -888,7 +898,11 @@ rebuilt for the next turn, a missing or invalid name changes nothing),
 and the attach socket (a running REPL, a second client that sees the reply and
 sends a task while the lock is held, owner-only permissions, and the socket
 going away on exit), the capability summary (text and `--json`: sandbox
-none, workdir, limits, env filter, web channel, attach socket), and the
+none by default, workdir, limits, env filter, web channel, attach socket), the
+bash sandbox (workspace writes stay inside the workdir with `/tmp` and the
+outputs dir writable while an outside write is denied; read-only denies all
+writes; network is off until `sandbox_network`; the prompt line, capabilities,
+and a missing helper refusing the call), and the
 session format and migration (an old-style transcript and meta gain version 1,
 a backup, and a matching transcript sha; `--dry-run` and `--check` write
 nothing; the migrated session still lists and continues), and memory recall
