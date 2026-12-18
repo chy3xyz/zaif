@@ -38,8 +38,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 def _load_smoke():
     """Reuse the smoke harness: Env, the fake server, request parsing."""
     path = os.path.join(REPO, "tools", "ai-smoke", "run.py")
-    # run.py does "import web_client", which assumes its own directory is on
-    # sys.path (true when it runs as a script, not when loaded from here).
+    # run.py imports its sibling harness/case modules, which assumes its own
+    # directory is on sys.path (true when it runs as a script, not from here).
     if os.path.dirname(path) not in sys.path:
         sys.path.insert(0, os.path.dirname(path))
     spec = importlib.util.spec_from_file_location("zaif_smoke", path)
