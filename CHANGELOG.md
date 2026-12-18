@@ -65,7 +65,7 @@ the same version without it.
   once per run, so they stay in the cached prefix.
 - **tmux pane titles.** With `TMUX` and `TMUX_PANE` set (and no
   `ZAIF_PANE_ID`) zaif runs `tmux select-pane -t $TMUX_PANE -T <title>`; the
-  zeg `action rename-pane` path is unchanged. A missing host binary is
+  host pane `action rename-pane` path is unchanged. A missing host binary is
   ignored.
 - **A phone key bar in `zaif web`**: Esc, Tab, sticky Ctrl and the four
   arrows above the soft keyboard, shown on coarse pointers and narrow windows.
@@ -231,15 +231,14 @@ the same version without it.
   WebSocket that carries a real PTY, per-session tokens, an Origin check, a
   header deadline and a connection cap. `docs/web.md`, plus nginx, systemd and
   launchd templates under `packaging/`, describe and deploy it.
-- **Host pane titles.** With `ZAIF_PANE_ID` set, the meter title is passed to
-  `zeg action rename-pane <title> --pane-id $ZAIF_PANE_ID`
-  (`ZAIF_HOST_BIN` overrides the binary).
+- **Host pane titles.** With `ZAIF_PANE_ID` and `ZAIF_HOST_BIN` set, the meter
+  title is passed to `$ZAIF_HOST_BIN action rename-pane <title> --pane-id
+  $ZAIF_PANE_ID`.
 
 ### Changed
 
-- Only `ZAIF_*` environment variables are read; the zeg-era
-  `ZEG_AI_DIR`, `ZEG_CACHE_DIR` and `ZEG_PANE_ID` fallbacks are gone. Point
-  `ZAIF_AI_DIR` at an old session directory to reach it.
+- Only `ZAIF_*` environment variables are read; the pre-rename fallback
+  names are gone. Point `ZAIF_AI_DIR` at an old session directory to reach it.
 
 ### Fixed
 

@@ -52,7 +52,7 @@ or from both. `src/web/` is a module of its own.
 | `src/migrate.zig` | `zaif migrate`: old sessions to format 1, with backups |
 | `src/export.zig` | `zaif export` / `zaif import`: validated tar.gz archives |
 | `src/attach.zig` | per-REPL Unix-socket server and the `zaif attach` client relay |
-| `src/host.zig` | pane-title command for zeg (`ZAIF_PANE_ID`) and tmux (`TMUX_PANE`) |
+| `src/host.zig` | pane-title command for a host pane (`ZAIF_PANE_ID`, `ZAIF_HOST_BIN`) and tmux (`TMUX_PANE`) |
 | `src/web/mod.zig` | the web module root: public imports and the `comptime` test registration block |
 | `src/web/cli.zig`, `serve.zig` | the `zaif web` actions and the gateway process, its state file and signal loop |
 | `src/web/gateway.zig`, `listener.zig` | HTTP surface, WebSocket upgrade, session hub; accept thread, per-connection thread, header watchdog |

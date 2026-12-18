@@ -16,9 +16,10 @@ it can use instead of waiting for the next release.
 
 The terminal is the product surface, not a transport. One static Zig binary,
 no runtime, works locally, over SSH, inside a multiplexer pane and through its
-own browser terminal (`zaif web`). The pane title follows the host: zeg gets
-`zeg action rename-pane`, tmux gets `tmux select-pane -T`. A phone gets an
-on-screen key bar in the browser terminal (Esc, Tab, sticky Ctrl, arrows).
+own browser terminal (`zaif web`). The pane title follows the host: a host
+pane gets `$ZAIF_HOST_BIN action rename-pane`, tmux gets `tmux select-pane
+-T`. A phone gets an on-screen key bar in the browser terminal (Esc, Tab,
+sticky Ctrl, arrows).
 The REPL is a first-class mode: start it, work for an hour, stop it with
 Ctrl+C, come back to the same session. A second terminal can attach to the
 running REPL with `zaif attach --session NAME` over an owner-only local

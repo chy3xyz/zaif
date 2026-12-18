@@ -1,7 +1,7 @@
 """Smoke cases for the browser gateway, host titles, attach and the capability summary.
 
   web           the browser gateway: page, assets, token gating, a terminal over a WebSocket
-  host          tmux select-pane and zeg rename-pane get the pane id and the meter title
+  host          tmux select-pane and the ZAIF_HOST_BIN rename-pane protocol get the pane id and the meter title
   attach        a second terminal attaches to a running REPL over its local socket
   capabilities  the effective capability summary: sandbox none, workdir, limits, env filter, web, attach
 """
@@ -189,26 +189,27 @@ def case_host(root):
     check("the finishing title is marked done", any("AI done " in t for t in titles),
           titles[:5])
 
-    # A zeg pane still uses its own protocol, and ZAIF_PANE_ID wins over tmux.
-    zeg_log = os.path.join(root, "zaif-argv.txt")
-    zeg = recorder("fake-zeg", zeg_log)
-    env2 = Env(root, "host-zeg")
+    # A host pane uses the ZAIF_HOST_BIN rename-pane protocol, and ZAIF_PANE_ID
+    # wins over tmux.
+    host_log = os.path.join(root, "zaif-argv.txt")
+    host_bin = recorder("fake-host", host_log)
+    env2 = Env(root, "host-pane")
     env2.shared_config(port)
     e2 = env2.env()
     e2["ZAIF_PANE_ID"] = "7"
-    e2["ZAIF_HOST_BIN"] = zeg
+    e2["ZAIF_HOST_BIN"] = host_bin
     e2["TMUX"] = "/tmp/tmux-host/default,1,0"
     e2["TMUX_PANE"] = "%3"
     proc = subprocess.run([ZAIF, "-p", "Say hello again.", "--session", env2.session,
                            "--workdir", work], env=e2, cwd=work,
                           capture_output=True, text=True, timeout=90)
-    check("the run succeeds inside a zeg pane", proc.returncode == 0,
+    check("the run succeeds inside a host pane", proc.returncode == 0,
           proc.stderr[-300:])
     zargs = []
-    if os.path.exists(zeg_log):
-        with open(zeg_log) as f:
+    if os.path.exists(host_log):
+        with open(host_log) as f:
             zargs = f.read().splitlines()
-    check("zeg action rename-pane receives the pane id and the title",
+    check("the host binary's action rename-pane receives the pane id and the title",
           any(zargs[i] == "action" and zargs[i + 1] == "rename-pane" and
               zargs[i + 3] == "--pane-id" and zargs[i + 4] == "7"
               for i in range(0, len(zargs) - 4, 5)), zargs[:20])

@@ -118,7 +118,7 @@ terms on one line, ranked by hits and recency.
 - `zaif attach --session NAME` attaches a second terminal to a running REPL.
 - `zaif web --session NAME --up` gives you a browser terminal (shared PTY,
   read-only tokens, a phone key bar).
-- Pane titles go to zeg or tmux; the browser page works over bare SSH.
+- Pane titles go to a host pane or tmux; the browser page works over bare SSH.
 - `zaif export` / `zaif import` move a session between machines as one tar.gz.
 
 ## How it compares

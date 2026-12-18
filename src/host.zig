@@ -1,8 +1,9 @@
 //! Terminal host integration: the pane title command zaif hands to the
 //! multiplexer around it.
 //!
-//! Two hosts are understood. When `ZAIF_PANE_ID` is set (zeg exports it for
-//! every pane child) the title goes through `zeg action rename-pane`. Inside
+//! Two hosts are understood. When `ZAIF_PANE_ID` is set (a host multiplexer
+//! exports it for every pane child) the title goes to the host binary named by
+//! `ZAIF_HOST_BIN`: `<bin> action rename-pane <text> --pane-id <id>`. Inside
 //! tmux, where `TMUX` and `TMUX_PANE` are set, it goes through `tmux
 //! select-pane -t <pane> -T <title>`. The command is only built, then spawned
 //! and waited for; a missing binary or a failed spawn is ignored because the
@@ -25,12 +26,12 @@ pub const Command = struct {
 
 /// The environment variables host selection depends on.
 pub const Env = struct {
-    /// ZAIF_PANE_ID: the pane id a zeg-like host gives every pane child.
+    /// ZAIF_PANE_ID: the pane id a host multiplexer gives every pane child.
     pane_id: ?[]const u8 = null,
     /// TMUX: set inside a tmux client; TMUX_PANE names this pane (e.g. %3).
     tmux: ?[]const u8 = null,
     tmux_pane: ?[]const u8 = null,
-    /// ZAIF_HOST_BIN: the binary for the zeg protocol (default: zeg).
+    /// ZAIF_HOST_BIN: the host's title binary for the pane protocol.
     host_bin: ?[]const u8 = null,
     /// PATH, searched for a bare command name.
     path: ?[]const u8 = null,
@@ -59,13 +60,13 @@ pub fn processEnv() Env {
 }
 
 /// Pick the host from the environment and build its title argv. An explicit
-/// ZAIF_PANE_ID means the zeg protocol and wins over tmux; otherwise TMUX plus
+/// ZAIF_PANE_ID means a host pane and wins over tmux; otherwise TMUX plus
 /// TMUX_PANE select the tmux pane. No pane means no command.
 pub fn command(env: Env, text: []const u8) ?Command {
     if (nonEmpty(env.pane_id)) |pane| {
-        const bin: []const u8 = if (env.host_bin) |b| b else "zeg";
-        // An explicitly empty ZAIF_HOST_BIN disables the title, as before.
-        if (bin.len == 0) return null;
+        // The host binary is named by ZAIF_HOST_BIN; without it (or with an
+        // empty value) there is no title command.
+        const bin: []const u8 = nonEmpty(env.host_bin) orelse return null;
         return .{
             .argv = .{ bin, "action", "rename-pane", text, "--pane-id", pane },
             .expand_arg0 = std.mem.indexOfScalar(u8, bin, '/') == null,
@@ -135,21 +136,22 @@ fn resolveOnPath(alloc: std.mem.Allocator, io: Io, name: []const u8, path: ?[]co
 // Tests
 // ===========================================================================
 
-test "the host title command picks zeg or tmux from the pane environment" {
+test "the host title command picks a host pane or tmux from the environment" {
     try std.testing.expect(command(.{}, "AI t1") == null);
 
-    // ZAIF_PANE_ID is the zeg contract; ZAIF_HOST_BIN overrides its binary.
-    const zeg = command(.{ .pane_id = "7" }, "AI t1").?;
-    try std.testing.expectEqualStrings("zeg", zeg.argv[0]);
-    try std.testing.expectEqualStrings("action", zeg.argv[1]);
-    try std.testing.expectEqualStrings("rename-pane", zeg.argv[2]);
-    try std.testing.expectEqualStrings("AI t1", zeg.argv[3]);
-    try std.testing.expectEqualStrings("--pane-id", zeg.argv[4]);
-    try std.testing.expectEqualStrings("7", zeg.argv[5]);
-    try std.testing.expect(zeg.expand_arg0);
+    // ZAIF_PANE_ID is a host pane; ZAIF_HOST_BIN names its title binary.
+    try std.testing.expect(command(.{ .pane_id = "7" }, "AI t1") == null);
+    const pane_host = command(.{ .pane_id = "7", .host_bin = "pane-host" }, "AI t1").?;
+    try std.testing.expectEqualStrings("pane-host", pane_host.argv[0]);
+    try std.testing.expectEqualStrings("action", pane_host.argv[1]);
+    try std.testing.expectEqualStrings("rename-pane", pane_host.argv[2]);
+    try std.testing.expectEqualStrings("AI t1", pane_host.argv[3]);
+    try std.testing.expectEqualStrings("--pane-id", pane_host.argv[4]);
+    try std.testing.expectEqualStrings("7", pane_host.argv[5]);
+    try std.testing.expect(pane_host.expand_arg0);
 
-    const custom = command(.{ .pane_id = "7", .host_bin = "/opt/zeg" }, "AI t1").?;
-    try std.testing.expectEqualStrings("/opt/zeg", custom.argv[0]);
+    const custom = command(.{ .pane_id = "7", .host_bin = "/opt/pane-host" }, "AI t1").?;
+    try std.testing.expectEqualStrings("/opt/pane-host", custom.argv[0]);
     try std.testing.expect(!custom.expand_arg0);
 
     // TMUX alone is not enough: TMUX_PANE names the pane whose title to set.
@@ -164,8 +166,8 @@ test "the host title command picks zeg or tmux from the pane environment" {
     try std.testing.expect(tmux.expand_arg0);
 
     // A host given explicitly still wins inside tmux.
-    const both = command(.{ .pane_id = "7", .tmux = "x", .tmux_pane = "%3" }, "AI t1").?;
-    try std.testing.expectEqualStrings("zeg", both.argv[0]);
+    const both = command(.{ .pane_id = "7", .host_bin = "pane-host", .tmux = "x", .tmux_pane = "%3" }, "AI t1").?;
+    try std.testing.expectEqualStrings("pane-host", both.argv[0]);
 
     // An explicitly empty ZAIF_HOST_BIN keeps the old no-op behaviour.
     try std.testing.expect(command(.{ .pane_id = "7", .host_bin = "" }, "AI t1") == null);

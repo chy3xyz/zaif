@@ -1,7 +1,6 @@
 //! zaif - a terminal-based personal AI agent.
 //!
-//! Built from the agent that used to live inside zeg (zeg ai). One bash tool,
-//! an editable transcript, two providers and a per-turn meter.
+//! One bash tool, an editable transcript, two providers and a per-turn meter.
 
 const std = @import("std");
 const agent = @import("agent.zig");
@@ -857,8 +856,8 @@ fn printHelp() void {
         \\  ANTHROPIC_API_KEY     Anthropic Messages API (provider: anthropic)
         \\  ZAIF_AI_DIR           Session directory (default: <cache>/zaif/ai)
         \\  ZAIF_CACHE_DIR        Cache root (default: ~/.cache/zaif)
-        \\  ZAIF_PANE_ID          Pane id of the host multiplexer (set by zeg)
-        \\  ZAIF_HOST_BIN         Host binary for the pane title (default: zeg)
+        \\  ZAIF_PANE_ID          Pane id of the host multiplexer (the host sets it)
+        \\  ZAIF_HOST_BIN         Host binary for the pane title (the host sets it)
         \\  TMUX, TMUX_PANE       Inside tmux, set the pane title with select-pane
         \\
         \\Session config: <ZAIF_AI_DIR>/<session>/config.json (model, provider,

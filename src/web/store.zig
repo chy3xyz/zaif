@@ -1,12 +1,10 @@
 //! Token, port and gateway-state files for the in-repo web gateway.
 //!
-//! The on-disk formats match what the old archive wrote, so switching the
-//! implementation does not log users out:
-//!   - session tokens: <data>/remote_tokens/<session>.json, JSON
+//! The files live under <cache>/zaif/web (see paths.zig):
+//!   - session tokens: <cache>/zaif/web/tokens/<session>.json, JSON
 //!     {"token":"<64 hex>","created_at":<unix>,"read_only":false}
-//!   - login tokens:   <config>/zeg/tokens/<name>.token, same JSON shape
-//!   - listener port:  <data>/remote_tokens/<session>.port, decimal text
-//!   - gateway state:  <cache>/zeg/gateway.state, "<ip> <port> <url|-> <pid|->"
+//!   - listener state: <cache>/zaif/web/live-<port>.state, per-session counts
+//!   - gateway state:  <cache>/zaif/web/gateway.state, "<ip> <port> <url|-> <pid|->"
 //!
 //! Files are created 0600. Writes go through a temporary file and rename so a
 //! reader never sees half a token.
@@ -224,7 +222,7 @@ pub fn liveStatePath(alloc: std.mem.Allocator, cache_dir: []const u8, port: u16)
 }
 
 /// Mirror of the sessions that currently have at least one browser attached.
-/// Written by the gateway so `zeg web --status` and the supervisor can read it
+/// Written by the gateway so `zaif web --status` and the supervisor can read it
 /// without talking to the gateway process.
 pub fn writeLiveState(
     io: std.Io,
@@ -486,7 +484,7 @@ test "zaif web store reads files the prebuilt gateway wrote" {
     const base = try tmp.dir.realPathFileAlloc(io, ".", alloc);
     defer alloc.free(base);
 
-    // A session token serialised by libzeg_web_gateway.a: token, created_at
+    // A session token serialised by the old gateway library: token, created_at
     // and read_only, in that order, with no other fields.
     try tmp.dir.writeFile(io, .{
         .sub_path = "legacy.json",

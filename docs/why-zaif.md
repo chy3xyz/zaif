@@ -46,8 +46,8 @@ zaif is one static Zig binary (about 2.5 MB, no runtime) for macOS and Linux.
 It works locally, over SSH, inside a pane, and in a browser tab through
 `zaif web` — one PTY per session, a read-only token, a phone key bar.
 A second terminal can `zaif attach --session NAME` to a running REPL, and the
-pane title goes to zeg or tmux. There is no server to run and no account to
-create.
+pane title goes to a host pane or tmux. There is no server to run and no
+account to create.
 
 ## A command line should grow
 

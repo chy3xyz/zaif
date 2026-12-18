@@ -78,7 +78,7 @@ Each case module's docstring lists its cases. `tools/scenarios/run.py` loads
 | log | the life log gets one JSON line per finished task; `zaif log [--json] [--limit] [--session]`; `life_log: false` stops it |
 | commands | the command registry counts successful bash commands across runs (not `ls`), names the top ones in the next prompt, `zaif commands [--json]` prints it, `command_registry: false` stops both |
 | web | the browser gateway: page, assets, token gating, browser sharing, read-only tokens and a terminal over a WebSocket |
-| host | tmux `select-pane` and zeg `rename-pane` get the pane id and the meter title; `ZAIF_PANE_ID` wins over tmux |
+| host | tmux `select-pane` and the `ZAIF_HOST_BIN` rename-pane protocol get the pane id and the meter title; `ZAIF_PANE_ID` wins over tmux |
 | attach | a running REPL serves an owner-only socket; a second CLI attaches while the lock is held, sees the reply, sends a task; Ctrl+D detaches and the socket goes away on exit |
 | capabilities | `zaif capabilities`: the effective summary in text and `--json` (sandbox none, workdir, limits, env filter, web channel, attach socket) |
 | sandbox | bash sandbox: `workspace` writes inside the workdir and not outside it, `read-only` denies writes, the prompt line and the capability summary name the mode, network is off by default and `sandbox_network: true` allows it, a missing helper refuses the call (skipped without sandbox-exec/bwrap) |

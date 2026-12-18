@@ -35,7 +35,7 @@ the processes and threads, the state layout and where a new subcommand goes.
 | `src/registry.zig` | the command registry: which shell commands succeeded across runs (`<root>/command-registry.json`), the prompt note and `zaif commands` |
 | `src/zcli.zig` | the zcli bridge: zcli on PATH and whether the workdir is a zcli project |
 | `src/attach.zig` | `zaif attach`: the per-session Unix socket a REPL serves, and the client relay into it |
-| `src/host.zig` | the host pane title command: zeg via `ZAIF_PANE_ID`, tmux via `TMUX`/`TMUX_PANE`; builds the argv and spawns it |
+| `src/host.zig` | the host pane title command: a host pane via `ZAIF_PANE_ID` + `ZAIF_HOST_BIN`, tmux via `TMUX`/`TMUX_PANE`; builds the argv and spawns it |
 | `src/sandbox.zig` | the optional bash sandbox: mode parsing, the macOS seatbelt profile and argv, the Linux bubblewrap argv, the prompt line and the capability fields |
 | `src/capabilities.zig` | the effective capability summary and `zaif capabilities` |
 | `src/guard.zig` | the instruction guard: sha256 snapshots of the instruction sources, change warnings, the life-log field, `state/guard.json` and `zaif guard` |

@@ -77,6 +77,6 @@ test "the browser terminal page has a phone key bar" {
     try std.testing.expect(std.mem.indexOf(u8, page.bytes, "@media (pointer: coarse)") != null);
     try std.testing.expect(std.mem.indexOf(u8, page.bytes, "u(\"keybar\")") != null);
     try std.testing.expect(std.mem.indexOf(u8, page.bytes, "Ge(seqs[name])") != null);
-    // The page told the user to run `zeg web ...`; the gateway is zaif's.
-    try std.testing.expect(std.mem.indexOf(u8, page.bytes, "zeg web") == null);
+    // The page names the real `zaif web ...` commands.
+    try std.testing.expect(std.mem.indexOf(u8, page.bytes, "zaif web") != null);
 }

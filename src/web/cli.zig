@@ -312,8 +312,8 @@ test "zaif web cli parses a port and rejects the rest" {
 
 test "zaif web cli normalises a public base" {
     var buf: [256]u8 = undefined;
-    try std.testing.expectEqualStrings("http://zeg.example.com", normaliseBase(&buf, "zeg.example.com").?);
-    try std.testing.expectEqualStrings("https://zeg.example.com/zaif", normaliseBase(&buf, "https://zeg.example.com/zaif/").?);
+    try std.testing.expectEqualStrings("http://zaif.example.com", normaliseBase(&buf, "zaif.example.com").?);
+    try std.testing.expectEqualStrings("https://zaif.example.com/zaif", normaliseBase(&buf, "https://zaif.example.com/zaif/").?);
     try std.testing.expectEqualStrings("http://127.0.0.1:2010", normaliseBase(&buf, " http://127.0.0.1:2010 ").?);
     try std.testing.expectEqual(@as(?[]const u8, null), normaliseBase(&buf, "  "));
 }
@@ -321,6 +321,6 @@ test "zaif web cli normalises a public base" {
 test "zaif web cli derives the websocket base" {
     var buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("ws://127.0.0.1:2010", wsBase(&buf, "http://127.0.0.1:2010"));
-    try std.testing.expectEqualStrings("wss://zeg.example.com", wsBase(&buf, "https://zeg.example.com"));
+    try std.testing.expectEqualStrings("wss://zaif.example.com", wsBase(&buf, "https://zaif.example.com"));
     try std.testing.expectEqualStrings("127.0.0.1:2010", wsBase(&buf, "127.0.0.1:2010"));
 }

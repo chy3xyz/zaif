@@ -22,7 +22,7 @@ pub fn meterTitle(buf: []u8, turn: u32, last_ctx: i64, cost: f64, cost_known: bo
 /// Push the meter title into this pane's frame title so AI progress is
 /// visible in the host terminal while the agent runs. An embedding host
 /// supplies `title_fn`; otherwise host.zig picks the pane from the
-/// environment (zeg via ZAIF_PANE_ID, or tmux via TMUX/TMUX_PANE) and spawns
+/// environment (a host pane via ZAIF_PANE_ID, or tmux via TMUX/TMUX_PANE) and spawns
 /// its title command. No-op outside a pane.
 pub fn pushPaneTitle(ctx: *Ctx, text: []const u8) void {
     if (ctx.title_fn) |f| {
