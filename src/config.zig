@@ -233,24 +233,96 @@ pub fn getInt(obj: std.json.ObjectMap, key: []const u8) ?i64 {
     };
 }
 
-/// Field-specific limits, kept apart from the table so the table stays a mirror
-/// of the struct itself.
+/// The numeric validation tables. Every scalar int or float field of Config
+/// has a row here (bounds are inclusive), and the test at the end of this
+/// file walks the struct at comptime to prove it: a new numeric field cannot
+/// skip validation by being left out. Nested fields (hooks.timeout_s) are
+/// clamped by their own parser in applyHooksObject.
+const IntRule = struct { name: []const u8, min: i64, max: i64 };
+const int_rules = [_]IntRule{
+    .{ .name = "bash_timeout_s", .min = 1, .max = 86400 },
+    .{ .name = "max_turns", .min = 1, .max = std.math.maxInt(i64) },
+    .{ .name = "tool_output_max_chars", .min = 1, .max = std.math.maxInt(i64) },
+    .{ .name = "max_tokens", .min = 1, .max = std.math.maxInt(i64) },
+    .{ .name = "mcp_timeout_s", .min = 1, .max = 3600 },
+    .{ .name = "request_max_retries", .min = 0, .max = std.math.maxInt(i64) },
+    .{ .name = "image_max_pixels", .min = 0, .max = std.math.maxInt(i64) },
+    .{ .name = "compact_after_turns", .min = 0, .max = std.math.maxInt(i64) },
+    .{ .name = "compact_over_tokens", .min = 0, .max = std.math.maxInt(i64) },
+    .{ .name = "project_max_chars", .min = 0, .max = std.math.maxInt(i64) },
+    .{ .name = "persona_max_chars", .min = 0, .max = std.math.maxInt(i64) },
+    .{ .name = "memory_max_chars", .min = 0, .max = std.math.maxInt(i64) },
+    .{ .name = "context_window", .min = 0, .max = std.math.maxInt(i64) },
+    .{ .name = "queue_timeout_s", .min = 0, .max = std.math.maxInt(i64) },
+    .{ .name = "repeat_guard", .min = 0, .max = std.math.maxInt(i64) },
+};
+
+/// Float rows use optional bounds; every float is checked finite before this
+/// table anyway. Temperature is the only one with a provider-defined range.
+const FloatRule = struct { name: []const u8, min: ?f64 = null, max: ?f64 = null };
+const float_ranges = [_]FloatRule{
+    .{ .name = "temperature", .min = 0, .max = 2 },
+    .{ .name = "max_cost_usd" },
+    .{ .name = "compact_at_window_fraction" },
+};
+
+fn intRule(name: []const u8) ?IntRule {
+    for (int_rules) |rule| {
+        if (std.mem.eql(u8, name, rule.name)) return rule;
+    }
+    return null;
+}
+
+fn floatRule(name: []const u8) ?FloatRule {
+    for (float_ranges) |rule| {
+        if (std.mem.eql(u8, name, rule.name)) return rule;
+    }
+    return null;
+}
+
 fn intInRange(name: []const u8, n: i64) bool {
     if (n < 0) return false;
-    if (std.mem.eql(u8, name, "bash_timeout_s")) return n > 0 and n <= 86400;
-    if (std.mem.eql(u8, name, "max_turns")) return n > 0;
-    if (std.mem.eql(u8, name, "tool_output_max_chars")) return n > 0;
-    if (std.mem.eql(u8, name, "max_tokens")) return n > 0;
-    if (std.mem.eql(u8, name, "mcp_timeout_s")) return n > 0 and n <= 3600;
+    const rule = intRule(name) orelse return true;
+    return n >= rule.min and n <= rule.max;
+}
+
+/// NaN and infinities are never a usable setting, and temperature has a
+/// provider-defined range.
+fn floatInRange(name: []const u8, f: f64) bool {
+    if (!std.math.isFinite(f)) return false;
+    const rule = floatRule(name) orelse return true;
+    if (rule.min) |min| {
+        if (f < min) return false;
+    }
+    if (rule.max) |max| {
+        if (f > max) return false;
+    }
     return true;
 }
 
-/// Field-specific limits for float options. NaN and infinities are never a
-/// usable setting, and temperature has a provider-defined range.
-fn floatInRange(name: []const u8, f: f64) bool {
-    if (!std.math.isFinite(f)) return false;
-    if (std.mem.eql(u8, name, "temperature")) return f >= 0 and f <= 2;
-    return true;
+/// Which validation table a Config field belongs in. Scalar int/float fields
+/// (optionally wrapped) are the ones intInRange and floatInRange see.
+const NumericKind = enum { none, int, float };
+
+fn numericKind(comptime T: type) NumericKind {
+    return switch (@typeInfo(T)) {
+        .int => .int,
+        .float => .float,
+        .optional => |opt| switch (@typeInfo(opt.child)) {
+            .int => .int,
+            .float => .float,
+            else => .none,
+        },
+        else => .none,
+    };
+}
+
+fn fieldKindOf(comptime name: []const u8) NumericKind {
+    const info = @typeInfo(Config).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, T| {
+        if (comptime std.mem.eql(u8, field_name, name)) return numericKind(T);
+    }
+    return .none;
 }
 
 fn dupeStringList(alloc: std.mem.Allocator, arr: std.json.Array) ![]const []const u8 {
@@ -859,4 +931,24 @@ test "an mcp server without a valid name, command or duplicate is ignored" {
     try std.testing.expect(!validMcpServerName("../x"));
     try std.testing.expect(!validMcpServerName(".hidden"));
     try std.testing.expect(validMcpServerName("fs_2.b"));
+}
+
+// Coverage guard: Config is walked at comptime, so adding a numeric field
+// without a validation row fails this test instead of silently accepting any
+// value. The reverse check catches rows that no longer name a field.
+test "every numeric config field has a validation rule" {
+    const info = @typeInfo(Config).@"struct";
+    inline for (info.field_names, info.field_types) |name, T| {
+        switch (numericKind(T)) {
+            .int => try std.testing.expect(intRule(name) != null),
+            .float => try std.testing.expect(floatRule(name) != null),
+            .none => {},
+        }
+    }
+    inline for (int_rules) |rule| {
+        try std.testing.expectEqual(NumericKind.int, fieldKindOf(rule.name));
+    }
+    inline for (float_ranges) |rule| {
+        try std.testing.expectEqual(NumericKind.float, fieldKindOf(rule.name));
+    }
 }
