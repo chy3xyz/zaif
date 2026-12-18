@@ -47,6 +47,7 @@ testing kept regressing:
   install    install.sh: target detection for four hosts, dry-run URLs, a checksum-verified install
   provider-options  temperature, max_tokens and extra_headers reach both provider bodies
   tool-priming  built-in usage hints and Makefile/package.json commands reach the prompt
+  hooks      pre_bash blocks a command with its output, post_bash appends its output and env, timeout
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
@@ -3246,6 +3247,83 @@ def case_install(root):
           (proc.stdout + proc.stderr)[-300:])
     return None
 
+
+def case_hooks(root):
+    """Hooks: pre_bash blocks a command, post_bash appends output, env is set, a timeout kills a hang."""
+    print("hooks")
+    env = Env(root, "hooks")
+    work = os.path.join(root, "work-hooks")
+    os.makedirs(work, exist_ok=True)
+    record = os.path.join(work, "hook-record.txt")
+    pre = (
+        "printf 'pre|%s|%s|%s|%s\\n' \"$ZAIF_HOOK\" \"$ZAIF_SESSION\" \"$ZAIF_COMMAND\" \"$ZAIF_WORKDIR\" >> hook-record.txt\n"
+        "case \"$ZAIF_COMMAND\" in *BLOCK-ME*) printf 'blocked by policy\\n' >&2; exit 7;; esac"
+    )
+    post = (
+        "printf 'post|%s|%s|%s|%s|%s\\n' \"$ZAIF_HOOK\" \"$ZAIF_EXIT\" \"$ZAIF_ELAPSED_MS\" \"$ZAIF_SESSION\" \"$ZAIF_COMMAND\" >> hook-record.txt\n"
+        "printf 'POST-SEEN exit=%s elapsed=%s\\n' \"$ZAIF_EXIT\" \"$ZAIF_ELAPSED_MS\""
+    )
+    _, port, log = start_server(root, "hooks", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "touch blocked-marker && echo BLOCK-ME", "description": "must not run"}}]},
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "echo allowed-command-run; printf 'hookvar=%s\\n' \"${ZAIF_HOOK-unset}\"",
+            "description": "allowed command"}}]},
+        {"kind": "text", "text": "hooks done"},
+    ])
+    env.shared_config(port, hooks={"pre_bash": [pre], "post_bash": [post], "timeout_s": 5})
+
+    proc = env.run("Run the two bash steps.", work)
+    check("the hooks run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    check("a pre_bash hook blocked the command before it ran",
+          not os.path.exists(os.path.join(work, "blocked-marker")))
+    tools = [i.get("content", "") for i in env.transcript() if i.get("role") == "tool"]
+    blocked = tools[0] if tools else ""
+    allowed = tools[1] if len(tools) > 1 else ""
+    check("the blocked tool result names the pre_bash hook and shows its output",
+          "pre_bash" in blocked and "blocked by policy" in blocked and "exited 7" in blocked,
+          blocked[:400])
+    check("the allowed command ran and its post_bash output was appended",
+          "allowed-command-run" in allowed and "POST-SEEN" in allowed, allowed[:400])
+    check("hook variables do not leak into the bash command's environment",
+          "hookvar=unset" in allowed and "hookvar=pre_bash" not in allowed, allowed[-200:])
+
+    with open(record) as f:
+        lines = [line.rstrip("\n").split("|") for line in f if line.strip()]
+    pre_lines = [l for l in lines if l[0] == "pre"]
+    post_lines = [l for l in lines if l[0] == "post"]
+    check("both bash calls recorded a pre_bash hook line", len(pre_lines) == 2, str(lines)[:300])
+    first = pre_lines[0] if pre_lines else [""] * 5
+    check("pre_bash saw ZAIF_HOOK and ZAIF_SESSION",
+          first[1] == "pre_bash" and first[2] == "hooks", str(first)[:200])
+    check("pre_bash saw ZAIF_COMMAND and ZAIF_WORKDIR",
+          "BLOCK-ME" in first[3] and first[4] == work, str(first)[:200])
+    check("post_bash runs only for the command that was not blocked", len(post_lines) == 1, str(lines)[:300])
+    pfirst = post_lines[0] if post_lines else [""] * 6
+    check("post_bash saw ZAIF_HOOK, ZAIF_EXIT=0 and a numeric ZAIF_ELAPSED_MS",
+          pfirst[1] == "post_bash" and pfirst[2] == "0" and pfirst[3].isdigit(), str(pfirst)[:200])
+    check("post_bash saw the session and command",
+          pfirst[4] == "hooks" and "allowed-command-run" in pfirst[5], str(pfirst)[:200])
+
+    env2 = Env(root, "hooks-timeout")
+    work2 = os.path.join(root, "work-hooks-timeout")
+    os.makedirs(work2, exist_ok=True)
+    _, port2, _ = start_server(root, "hooks-timeout", [
+        {"kind": "tool", "calls": [{"name": "bash", "args": {
+            "command": "touch timeout-marker && echo SHOULD-NOT-RUN"}}]},
+        {"kind": "text", "text": "timeout done"},
+    ])
+    env2.shared_config(port2, hooks={"pre_bash": ["sleep 30"], "timeout_s": 1})
+    t0 = time.monotonic()
+    proc2 = env2.run("Try the slow hook.", work2)
+    elapsed = time.monotonic() - t0
+    check("a hanging hook is killed at hooks.timeout_s", proc2.returncode == 0 and elapsed < 20,
+          "%.1fs rc=%s" % (elapsed, proc2.returncode))
+    text2 = json.dumps(env2.transcript())
+    check("the timed-out pre_bash hook blocks the command",
+          "pre_bash" in text2 and "timed out" in text2
+          and not os.path.exists(os.path.join(work2, "timeout-marker")), text2[-300:])
+    return None
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -3298,6 +3376,7 @@ CASES = {
     "provider-options": case_provider_options,
     "tool-priming": case_tool_priming,
     "install": case_install,
+    "hooks": case_hooks,
 }
 
 

@@ -39,6 +39,11 @@ built-in commands that are really on `PATH`, and the commands the workdir
 already names (`make` targets from a Makefile, `npm run` scripts from
 `package.json`), built once per run so the cached prefix stays stable.
 
+Hooks add user shell commands around each bash tool call: a `pre_bash` hook
+can block a command and its output becomes the tool result, `post_bash` sees
+`ZAIF_EXIT` and `ZAIF_ELAPSED_MS` and appends its output, output is clipped to
+2000 characters, and every hook has a timeout. Off by default.
+
 ### 3. Digital life and persona memory
 
 A session is an identity. The transcript, `meta.json`, `result.md` and the
@@ -168,3 +173,8 @@ latest release tag from the `releases/latest` redirect (or takes
 network. `CHANGELOG.md` records every tagged release, and the Homebrew formula
 template and issue templates live under `packaging/homebrew/` and
 `.github/ISSUE_TEMPLATE/`.
+
+8. **1.3 (shipped)** — harness hooks: user shell commands around each bash tool
+   call (`pre_bash` can block and shows its output; `post_bash` appends output
+   and sees `ZAIF_EXIT` and `ZAIF_ELAPSED_MS`), with a timeout and bounded
+   output, off by default.
