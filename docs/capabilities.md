@@ -53,6 +53,29 @@ when its name matches the filter. `zaif capabilities` reports the allow list,
 the suffixes, and the names present in its own environment that the filter
 would drop — never a value.
 
+### The MCP bridge
+
+`mcp_servers` in `config.json` names stdio Model Context Protocol servers:
+`{"name":"fs","command":"npx","args":[...],"env":["KEY=value"]}`. They do not
+add a second tool. When the list is not empty the prompt carries one bounded
+note (at most 8 servers, 12 tools each, 1200 characters) built by spawning
+each server and asking `tools/list`; the model then runs
+`zaif mcp call SERVER TOOL --args '<JSON>'` through bash, which does the
+`initialize` -> `notifications/initialized` -> `tools/call` JSON-RPC 2.0
+exchange and prints the text content (exit 1 on `isError`).
+`zaif mcp list [--json] [--session NAME]` is the same for `tools/list`.
+
+A server is the same OS user as bash and has the same authority: a child
+process, spawned for the command and killed after it, with stdin and stdout
+as pipes (stderr is discarded). Its environment is the bash-filtered
+environment (secret-looking names are dropped unless `bash_env_allow` lists
+them) plus the server's own `env` entries. Every request is bounded by
+`mcp_timeout_s` (default 30) and the server's process group is killed when it
+expires; a message over 4 MiB is refused and a `tools/list` is capped at 512 tools.
+Server and tool names and descriptions are text from the server: they go
+through the same prompt-note bounds and are no more trusted than any other
+command output. This is a bridge, not a sandbox.
+
 ## What enters the prompt, and how far to trust it
 
 | Source | What is added | Trust |
@@ -66,6 +89,7 @@ would drop — never a value.
 | Memory index | the `## Memory index` block from `memory/index.md` (clipped at `memory_max_chars`) plus note file names | agent-curated, so it holds anything the agent wrote; treat it like the transcript |
 | Skills | one line per `*.md` file (path and first line) from `skills_dir` and the opt-in `project_skills_dir`; the body is read with bash when the model chooses | global skills are your files; project skills are repository-controlled and off unless you enable them: trust them like `AGENTS.md` |
 | `autocli` / `zcli` notes | a paragraph added when the command is on `PATH`; the zcli note uses project wording inside a zcli project | derived from the installed tool and project files; text |
+| MCP servers | one bounded paragraph naming the configured servers and their `tools/list` tool names (at most 8 servers, 12 names each, 1200 chars) | server-provided text from `mcp_servers`; untrusted, clipped and control characters replaced |
 | Command registry | one line naming the top commands that succeeded before, from `<AI root>/command-registry.json` (command name and ok/use counts) | derived from the agent's own bash history; names are validated to command-name characters, counts are heuristic |
 | Tool list / profile | names of detected commands and `extra_tools` on `PATH`, one-line usage hints for the built-ins, and what `tool_profile` chooses to say | config and PATH text |
 | Project commands | up to 12 `make <target>` and `npm run <script>` names read from the workdir's Makefile and package.json | repository-controlled text (names only); trust it like `AGENTS.md` |
@@ -169,6 +193,7 @@ enforcement column names the function that reads the value.
 | `repeat_guard` | `5` | Stops a task after the same tool call with the same output in a row (`src/agent.zig:runTask`; `stableOutput` ignores the elapsed-time suffix). 0 turns both the note and the stop off. |
 | `request_max_retries` | `4` | Retries for one request on 408/409/429/5xx and connection errors, sleeping 1 s, 2 s, 3 s... (`src/agent.zig:runTask`, `shouldRetryRequest`). A retry is not attempted once reply text has streamed. |
 | `queue_timeout_s` | `900` | How long the `queue` provider waits for `<id>.reply.json` before returning a connection error (`src/queue.zig:call`). |
+| `mcp_timeout_s` | `30` | Deadline for each MCP JSON-RPC request and handshake wait (`src/mcp.zig:Client.readLine`); on expiry the server's process group is killed. Config accepts 1..3600. |
 | `context_window` | `0` | The assumed model window for the 85 % headroom warning and the `compact_at_window_fraction` trigger (`src/agent.zig:contextWindow`; 0 guesses from the model name with `src/context.zig:windowFor`; an unknown model stays quiet). It is an estimate, never a hard block: a real "too long" refusal goes to `shrinkForContextOverflow`. |
 | `compact_after_turns` | `3` | How many recent assistant turns stay intact when compaction runs (`src/agent.zig:runTask` calls `compactItems` with this number). |
 | `compact_over_tokens` | `0` (never) | Compaction triggers once the last request used more than this many tokens (`src/agent.zig:shouldCompact`). |
@@ -189,7 +214,9 @@ Other size knobs: `project_max_chars` (8000) bounds the AGENTS.md text
 image before it is attached (`src/agent.zig:resizeImage`); `report_changes`
 and `life_log` switch the change report and the life log; `command_registry`
 switches the registry recording and its prompt note (200 commands max, top 8
-in the prompt).
+in the prompt); the MCP prompt note is capped at 1200 characters, 8 servers
+and 12 tools per server (`src/mcp.zig:renderPromptNote`), and an MCP message
+at 4 MiB (`max_message_bytes`).
 
 ### Limits are guardrails, not boundaries
 
@@ -221,6 +248,9 @@ determined one. Use the OS account, a container or a VM for isolation.
 - **The instruction guard** — it reports a changed instruction source after the
   fact; it does not block or revert it, and a command can edit a file between
   two snapshots.
+- **MCP servers and their tool lists** — a server runs with bash's authority,
+  and the names and descriptions it returns are untrusted prompt text; the
+  timeout and size caps are guardrails, not a sandbox.
 
 The boundary is the OS account (a container or VM for untrusted work). See
 [docs/guide.md](guide.md#safety) for the short safety notes and
@@ -329,6 +359,7 @@ of an agent run are not applied. An invalid session name exits 2.
 | the single tool, environment, limits, prompt assembly | `src/agent.zig`, `src/bash_tool.zig` |
 | fixed prompt, project instructions, skills, notes | `src/prompt.zig`, `src/prompt.md` |
 | the command registry and its prompt note | `src/registry.zig` |
+| the stdio MCP bridge (`zaif mcp list/call`) and its prompt note | `src/mcp.zig`, `tools/ai-smoke/fake_mcp.py` |
 | persona, facet, memory, transcript | `src/persona.zig`, `src/facet.zig`, `src/memory.zig`, `src/session.zig` |
 | the web gateway | `src/web/gateway.zig`, `auth.zig`, `listener.zig`, `store.zig`, `cli.zig` |
 | the attach socket | `src/attach.zig` |

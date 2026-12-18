@@ -90,6 +90,9 @@ The agent should be able to grow its own command surface:
   memory, config.json, autocli adapters) and after each bash call it reports
   a changed one on stderr, in the life log and in `zaif guard [--json]`.
   It detects; it does not block,
+- now: an MCP bridge: stdio Model Context Protocol servers in `mcp_servers`
+  are named in the prompt and called through `zaif mcp list` / `zaif mcp call`
+  over the one bash tool (initialize, tools/list, tools/call, with timeouts),
 - next: a real capability boundary — a sandbox or a separate account — so
   self-extension does not become self-modification of the agent's own trust
   model.

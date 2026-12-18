@@ -46,6 +46,7 @@ const facet = @import("facet.zig");
 const attach = @import("attach.zig");
 const guard = @import("guard.zig");
 const host = @import("host.zig");
+const mcp = @import("mcp.zig");
 
 pub const Config = config.Config;
 const getStr = config.getStr;
@@ -1994,6 +1995,16 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
         if (tools_note.len > 0) alloc.free(tools_note);
         tools_note = with_zcli;
     }
+    // MCP servers: a bounded note naming the configured stdio servers and
+    // their tools, obtained with one handshake each. A server that cannot be
+    // reached is named as unavailable; it never fails the run.
+    const mcp_note = try mcp.promptNote(alloc, io, cfg);
+    defer alloc.free(mcp_note);
+    if (mcp_note.len > 0) {
+        const with_mcp = try std.fmt.allocPrint(alloc, "{s}\n{s}\n", .{ tools_note, mcp_note });
+        if (tools_note.len > 0) alloc.free(tools_note);
+        tools_note = with_mcp;
+    }
     // Skills: files written ahead of time (by a person or a local agent) that the
     // model may read instead of working the same answer out again. Built once per
     // run, so the paragraph stays in the cached prompt prefix.
@@ -2388,6 +2399,7 @@ test {
     _ = @import("zcli.zig");
     _ = @import("attach.zig");
     _ = @import("host.zig");
+    _ = @import("mcp.zig");
     _ = @import("capabilities.zig");
     _ = @import("guard.zig");
     _ = @import("migrate.zig");

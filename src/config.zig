@@ -21,6 +21,26 @@ pub fn isSecretEnvName(name: []const u8) bool {
     return false;
 }
 
+/// One stdio MCP server from `mcp_servers`: `name` is how the prompt and
+/// `zaif mcp call` refer to it; `command` plus `args` is spawned per request;
+/// `env` entries ("KEY=value") are added to the inherited environment.
+pub const McpServer = struct {
+    name: []const u8 = "",
+    command: []const u8 = "",
+    args: []const []const u8 = &.{},
+    env: []const []const u8 = &.{},
+};
+
+pub fn validMcpServerName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 64) return false;
+    if (name[0] == '.') return false;
+    for (name) |c| switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9', '.', '_', '-' => {},
+        else => return false,
+    };
+    return true;
+}
+
 pub const Config = struct {
     model: []const u8 = "gpt-6-astra",
     provider: []const u8 = "openai-chat",
@@ -55,6 +75,12 @@ pub const Config = struct {
     project_skills_dir: ?[]const u8 = null,
     /// Extra commands to advertise to the model when they are on PATH.
     extra_tools: []const []const u8 = &.{},
+    /// Stdio MCP servers the one bash tool can call through `zaif mcp call`.
+    /// Empty = no MCP bridge and no prompt note.
+    mcp_servers: []const McpServer = &.{},
+    /// Seconds one MCP JSON-RPC request may wait for its answer before the
+    /// server is killed (a broken server must not hang the run).
+    mcp_timeout_s: u32 = 30,
     /// Tool priming: auto (tier by model name), off, minimal or full.
     tool_profile: []const u8 = "auto",
     /// Nudge the model towards the tools once two commands in this run failed.
@@ -170,6 +196,7 @@ fn intInRange(name: []const u8, n: i64) bool {
     if (std.mem.eql(u8, name, "max_turns")) return n > 0;
     if (std.mem.eql(u8, name, "tool_output_max_chars")) return n > 0;
     if (std.mem.eql(u8, name, "max_tokens")) return n > 0;
+    if (std.mem.eql(u8, name, "mcp_timeout_s")) return n > 0 and n <= 3600;
     return true;
 }
 
@@ -190,6 +217,50 @@ fn dupeStringList(alloc: std.mem.Allocator, arr: std.json.Array) ![]const []cons
     return try list.toOwnedSlice(alloc);
 }
 
+fn dupeMcpServers(alloc: std.mem.Allocator, arr: std.json.Array) ![]const McpServer {
+    var list: std.ArrayListUnmanaged(McpServer) = .empty;
+    for (arr.items, 0..) |item, index| {
+        if (item != .object) {
+            std.debug.print("zaif: mcp_servers[{d}] is not an object; ignored\n", .{index});
+            continue;
+        }
+        const obj = item.object;
+        const name = getStr(obj, "name") orelse "";
+        const command = getStr(obj, "command") orelse "";
+        if (!validMcpServerName(name)) {
+            std.debug.print("zaif: mcp_servers[{d}] needs a name of 1-64 letters, digits, '.', '_' or '-' (not starting with '.'); ignored\n", .{index});
+            continue;
+        }
+        if (command.len == 0) {
+            std.debug.print("zaif: mcp_servers[{d}] ({s}) has no command; ignored\n", .{ index, name });
+            continue;
+        }
+        var duplicate = false;
+        for (list.items) |existing| {
+            if (std.mem.eql(u8, existing.name, name)) duplicate = true;
+        }
+        if (duplicate) {
+            std.debug.print("zaif: mcp_servers[{d}] repeats the server name \"{s}\"; ignored\n", .{ index, name });
+            continue;
+        }
+        var args: []const []const u8 = &.{};
+        if (obj.get("args")) |v| {
+            if (v == .array) args = try dupeStringList(alloc, v.array);
+        }
+        var env: []const []const u8 = &.{};
+        if (obj.get("env")) |v| {
+            if (v == .array) env = try dupeStringList(alloc, v.array);
+        }
+        try list.append(alloc, .{
+            .name = try alloc.dupe(u8, name),
+            .command = try alloc.dupe(u8, command),
+            .args = args,
+            .env = env,
+        });
+    }
+    return try list.toOwnedSlice(alloc);
+}
+
 /// Apply one config object over cfg. The loop walks the Config struct itself,
 /// so adding a field needs no change here (or in toJson below).
 pub fn applyConfigObject(alloc: std.mem.Allocator, obj: std.json.ObjectMap, cfg: *Config) !void {
@@ -202,6 +273,8 @@ pub fn applyConfigObject(alloc: std.mem.Allocator, obj: std.json.ObjectMap, cfg:
                     if (value == .string) @field(cfg, name) = try alloc.dupe(u8, value.string);
                 } else if (@typeInfo(child) == .pointer and @typeInfo(child).pointer.child == u8) {
                     if (value == .array) @field(cfg, name) = try dupeStringList(alloc, value.array);
+                } else if (@typeInfo(child) == .@"struct") {
+                    if (value == .array) @field(cfg, name) = try dupeMcpServers(alloc, value.array);
                 }
             } else if (@typeInfo(T) == .optional) {
                 const child = @typeInfo(T).optional.child;
@@ -329,6 +402,21 @@ pub fn toJson(alloc: std.mem.Allocator, cfg: Config) ![]u8 {
             } else if (@typeInfo(child) == .pointer and @typeInfo(child).pointer.child == u8) {
                 var arr = std.json.Array.init(a);
                 for (value) |item| try arr.append(.{ .string = item });
+                try om.put(a, name, .{ .array = arr });
+            } else if (@typeInfo(child) == .@"struct") {
+                var arr = std.json.Array.init(a);
+                for (value) |srv| {
+                    var so: std.json.ObjectMap = .{};
+                    try so.put(a, "name", .{ .string = srv.name });
+                    try so.put(a, "command", .{ .string = srv.command });
+                    var sa = std.json.Array.init(a);
+                    for (srv.args) |x| try sa.append(.{ .string = x });
+                    try so.put(a, "args", .{ .array = sa });
+                    var se = std.json.Array.init(a);
+                    for (srv.env) |x| try se.append(.{ .string = x });
+                    try so.put(a, "env", .{ .array = se });
+                    try arr.append(.{ .object = so });
+                }
                 try om.put(a, name, .{ .array = arr });
             }
         } else if (@typeInfo(T) == .optional) {
@@ -562,4 +650,56 @@ test "provider options parse, are validated and round-trip" {
     try std.testing.expect(defaults_doc.object.get("temperature").? == .null);
     try std.testing.expect(defaults_doc.object.get("max_tokens").? == .null);
     try std.testing.expect(defaults_doc.object.get("workdir").? == .null);
+}
+
+test "mcp_servers parses server objects and round-trips" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw =
+        \\{"mcp_servers":[{"name":"fs","command":"npx","args":["server","/tmp"],"env":["KEY=value"]}],"mcp_timeout_s":12}
+    ;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    var cfg: Config = .{};
+    try applyConfigObject(a, parsed.object, &cfg);
+    try std.testing.expectEqual(@as(usize, 1), cfg.mcp_servers.len);
+    const fs = cfg.mcp_servers[0];
+    try std.testing.expectEqualStrings("fs", fs.name);
+    try std.testing.expectEqualStrings("npx", fs.command);
+    try std.testing.expectEqual(@as(usize, 2), fs.args.len);
+    try std.testing.expectEqualStrings("server", fs.args[0]);
+    try std.testing.expectEqualStrings("/tmp", fs.args[1]);
+    try std.testing.expectEqualStrings("KEY=value", fs.env[0]);
+    try std.testing.expectEqual(@as(u32, 12), cfg.mcp_timeout_s);
+
+    const text = try toJson(a, cfg);
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+    const servers = doc.object.get("mcp_servers").?.array;
+    try std.testing.expectEqual(@as(usize, 1), servers.items.len);
+    try std.testing.expectEqualStrings("fs", servers.items[0].object.get("name").?.string);
+    var back: Config = .{};
+    try applyConfigObject(a, doc.object, &back);
+    try std.testing.expectEqual(@as(usize, 1), back.mcp_servers.len);
+    try std.testing.expectEqualStrings("npx", back.mcp_servers[0].command);
+    try std.testing.expectEqualStrings("KEY=value", back.mcp_servers[0].env[0]);
+    try std.testing.expectEqual(@as(u32, 12), back.mcp_timeout_s);
+}
+
+test "an mcp server without a valid name, command or duplicate is ignored" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw =
+        \\{"mcp_servers":[{"name":"ok","command":"run"},{"name":"bad name","command":"x"},{"name":"nocmd"},{"name":"ok","command":"again"},"nope"]}
+    ;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    var cfg: Config = .{};
+    try applyConfigObject(a, parsed.object, &cfg);
+    try std.testing.expectEqual(@as(usize, 1), cfg.mcp_servers.len);
+    try std.testing.expectEqualStrings("ok", cfg.mcp_servers[0].name);
+    try std.testing.expectEqualStrings("run", cfg.mcp_servers[0].command);
+    try std.testing.expectEqual(@as(usize, 0), cfg.mcp_servers[0].args.len);
+    try std.testing.expect(!validMcpServerName("../x"));
+    try std.testing.expect(!validMcpServerName(".hidden"));
+    try std.testing.expect(validMcpServerName("fs_2.b"));
 }

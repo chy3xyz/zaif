@@ -46,6 +46,7 @@ testing kept regressing:
   release    tools/release.sh builds a named target's archive, layout and sha256
   provider-options  temperature, max_tokens and extra_headers reach both provider bodies
   tool-priming  built-in usage hints and Makefile/package.json commands reach the prompt
+  mcp        the MCP bridge: list/call a stdio server over JSON-RPC and the prompt note
 
 Usage: python3 tools/ai-smoke/run.py [--keep] [--case-timeout=SECONDS] [case ...]
 """
@@ -3075,6 +3076,90 @@ def case_tool_priming(root):
     check("a workdir without a Makefile or package.json adds no command line",
           "Project commands in this workdir" not in empty_system)
     return None
+def case_mcp(root):
+    """The MCP bridge: list and call a stdio server over JSON-RPC, and name its tools in the prompt."""
+    print("mcp")
+    env = Env(root, "mcp")
+    work = os.path.join(root, "work-mcp")
+    os.makedirs(work, exist_ok=True)
+    fake = os.path.join(HERE, "fake_mcp.py")
+    servers = [{
+        "name": "fs",
+        "command": sys.executable,
+        "args": [fake],
+        "env": ["MCP_FAKE_GREETING=hi from env"],
+    }]
+    _, port, log = start_server(root, "mcp", [
+        {"kind": "text", "text": "mcp ok"},
+    ])
+    env.shared_config(port, mcp_servers=servers, mcp_timeout_s=10)
+
+    listed = env.cli("mcp", "list", "--json", "--session", env.session)
+    check("mcp list --json exits 0", listed.returncode == 0, listed.stderr[-300:])
+    try:
+        doc = json.loads(listed.stdout)
+        srv = doc["servers"][0]
+    except (ValueError, KeyError, IndexError):
+        srv = {}
+    names = [t["name"] for t in srv.get("tools", [])]
+    check("mcp list names the server and the tools from tools/list",
+          srv.get("name") == "fs" and "echo" in names and "fail" in names, listed.stdout[-300:])
+    echo = next((t for t in srv.get("tools", []) if t.get("name") == "echo"), {})
+    check("mcp list --json passes description and inputSchema through",
+          echo.get("description") == "Echo the text argument back."
+          and echo.get("inputSchema", {}).get("properties", {}).get("text", {}).get("type") == "string",
+          str(echo)[:200])
+
+    text = env.cli("mcp", "list", "--session", env.session)
+    check("mcp list prints server -> tools in text",
+          text.returncode == 0 and "fs: 3 tool(s)" in text.stdout and "echo" in text.stdout,
+          text.stderr[-200:])
+
+    r = env.cli("mcp", "call", "fs", "echo", "--args", '{"text":"hello"}', "--session", env.session)
+    check("mcp call echoes the text content",
+          r.returncode == 0 and r.stdout.strip() == "echo: hello",
+          (r.returncode, r.stdout[-200:], r.stderr[-200:]))
+
+    r = env.cli("mcp", "call", "fs", "env", "--session", env.session)
+    check("a configured env entry reaches the MCP server",
+          r.returncode == 0 and "hi from env" in r.stdout, (r.stdout[-200:], r.stderr[-200:]))
+
+    r = env.cli("mcp", "call", "fs", "fail", "--session", env.session)
+    check("an isError tool result prints its text and exits 1",
+          r.returncode == 1 and "boom from fake_mcp" in r.stdout,
+          (r.returncode, r.stdout[-200:], r.stderr[-200:]))
+
+    r = env.cli("mcp", "call", "fs", "echo", "--args", "not-json", "--session", env.session)
+    check("--args must be a JSON object (exit 2)",
+          r.returncode == 2 and "--args" in r.stderr, r.stderr[-200:])
+
+    r = env.cli("mcp", "call", "missing", "echo", "--session", env.session)
+    check("an unknown MCP server is refused",
+          r.returncode == 1 and "missing" in r.stderr, r.stderr[-200:])
+
+    proc = env.run("Say hello.", work)
+    check("an MCP prompt-note run exits 0", proc.returncode == 0, proc.stderr[-300:])
+    system = system_text(requests_of(log)[0]["body"])
+    check("the prompt names the MCP server and its tools",
+          "MCP servers: fs (echo, fail, env)" in system and "zaif mcp call SERVER TOOL" in system,
+          system[:500])
+
+    # A silent server is abandoned at mcp_timeout_s instead of hanging the CLI.
+    hang = os.path.join(root, "mcp_hang.py")
+    with open(hang, "w") as f:
+        f.write("import sys, time\nfor line in sys.stdin:\n    pass\ntime.sleep(60)\n")
+    slow = Env(root, "mcp-timeout")
+    slow.config(mcp_servers=[{"name": "silent", "command": sys.executable, "args": [hang]}],
+                mcp_timeout_s=1)
+    started = time.monotonic()
+    r = slow.cli("mcp", "list", "--session", slow.session, timeout=20)
+    elapsed = time.monotonic() - started
+    check("a silent MCP server times out instead of hanging",
+          r.returncode == 1 and elapsed < 10 and "timed out" in (r.stdout + r.stderr),
+          (r.returncode, elapsed, r.stderr[-200:]))
+    return None
+
+
 CASES = {
     "basic": case_basic,
     "image": case_image,
@@ -3126,6 +3211,7 @@ CASES = {
     "release": case_release,
     "provider-options": case_provider_options,
     "tool-priming": case_tool_priming,
+    "mcp": case_mcp,
 }
 
 

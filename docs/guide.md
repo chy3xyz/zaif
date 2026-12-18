@@ -99,6 +99,8 @@ zaif --rm NAME
 zaif attach --session NAME
 zaif capabilities [--json] [--session NAME]
 zaif guard [--json] [--session NAME]
+zaif mcp list [--json] [--session NAME]
+zaif mcp call SERVER TOOL [--args JSON] [--session NAME]
 zaif migrate [--session NAME] [--dry-run] [--check]
 zaif export [--session NAME] [--all] [-o FILE] [--json]
 zaif import FILE [--session NAME] [--force] [--json]
@@ -125,6 +127,8 @@ zaif import FILE [--session NAME] [--force] [--json]
 | `import FILE [--session NAME] [--force]` | Restore an export archive; rename its one session or replace an existing one |
 | `recall QUERY [--json] [--limit N] [--session NAME]` | Search memory, notes, transcript, life log, result.md, persona and skills; ranked snippets with path and line (see "Recall" below) |
 | `guard [--session NAME] [--json]` | The instruction guard: protected instruction files and what changed last run |
+| `mcp list [--json] [--session NAME]` | The configured stdio MCP servers and the tools they list (`initialize` then `tools/list`) |
+| `mcp call SERVER TOOL [--args JSON]` | Call one MCP tool (`tools/call`); print its text content, exit 1 on `isError` |
 
 With `-p` the agent runs to completion and exits. Without it the REPL starts:
 type a task per line; REPL commands:
@@ -419,6 +423,30 @@ model does not have to make. A flat `site_command.yaml` file is not listed
   project, `zcli dev` watches a rebuild, and `zcli release` cuts a release.
   zcli is a separate MIT project (https://zcli.sh); zaif does not bundle it.
 
+- **MCP bridge.** `mcp_servers` is an array of stdio Model Context Protocol
+  servers: `{"name":"fs","command":"npx","args":["..."],"env":["KEY=value"]}`
+  (`name`, `command`, optional `args` and `env`). When the array is not empty
+  the prompt gets a bounded note naming the servers and their tool names
+  (at most 8 servers, 12 tools each, 1200 characters): `MCP servers: fs
+  (read_file, list_dir). Call: zaif mcp call SERVER TOOL --args '<JSON>'`.
+  `zaif mcp call fs read_file --args '{"path":"/tmp/x"}'` does the
+  handshake (`initialize`, `notifications/initialized`) and `tools/call` over
+  newline-delimited JSON-RPC 2.0 on the server's stdin/stdout, prints the
+  text content blocks, and exits 1 when the result has `isError`.
+  `zaif mcp list [--json] [--session NAME]` runs `tools/list` the same way:
+  the text form shows servers -> tools; `--json` gives
+  `{"servers":[{"name":"fs","tools":[{"name":...,"description":...,"inputSchema":...}]}]}`
+  (a failed server is `{"name":"fs","error":"..."}`) and exits 1. The
+  server is spawned for that one command and killed after it. Each request
+  is bounded by `mcp_timeout_s` (default 30) and the process group is killed
+  on timeout; a message over 4 MiB is refused and `tools/list` is capped at
+  512 tools.
+  The server gets zaif's environment through the bash filter (secret-looking
+  names drop unless `bash_env_allow` lists them) plus its configured `env`
+  entries. An MCP call is a bash command like any other: same authority, no
+  sandbox, and its output is transcript text; the prompt note built from
+  server-provided names is untrusted text too. The model still has one tool.
+
 - **The command registry** remembers which commands paid off, across runs and
   sessions. After a bash tool call the command line is split at `&&`, `||`,
   `;`, `|` and newlines into simple commands; the first word of each is
@@ -498,6 +526,8 @@ directory (see above), field by field.
 | `life_log` | `true` | Write one JSON line per finished task to `<AI root>/life.log`; `zaif log` reads it |
 | `command_registry` | `true` | Count successful bash commands in `<AI root>/command-registry.json` and name the top ones in the prompt; `zaif commands` reads it |
 | `guard_instructions` | `true` | Snapshot the instruction files before a task and report on stderr, in the life log and in `<session>/state/guard.json` when bash changes one; `zaif guard` reads the report. Detects only, never blocks |
+| `mcp_servers` | `[]` | Stdio MCP servers: objects with `name`, `command`, optional `args` and `env` (`KEY=value`); the prompt names their tools and `zaif mcp list/call` uses them |
+| `mcp_timeout_s` | `30` | Seconds one MCP JSON-RPC request may wait before the server's process group is killed (1..3600) |
 
 Secret-looking variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
 `*_PASSWD`, `*_CREDENTIALS`) are stripped from the bash tool's environment, so
@@ -827,7 +857,11 @@ Makefile targets and package.json scripts, stable across a run, while
 `tool_profile: "off"` hides them. The instruction guard has its own case: a
 bash call that writes a skill file is warned about on stderr, recorded in the
 life log, and listed by `zaif guard`; a quiet run clears it and
-`guard_instructions: false` turns it off.
+`guard_instructions: false` turns it off. The MCP bridge has its own case:
+a tiny stdio server answers `initialize` / `tools/list` / `tools/call`,
+`zaif mcp list --json` carries descriptions and `inputSchema`, `zaif mcp call`
+prints text and exits 1 on `isError`, configured `env` reaches the server, the
+prompt names the tools, and a silent server times out instead of hanging.
 
 `make scenarios` (`tools/scenarios/run.py`) strings the tested features into
 short stories: a first day, two facets over one memory store, migrating an old
