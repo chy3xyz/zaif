@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     # Both platforms: the PTY, the socket options and the path handling are
@@ -19,12 +22,16 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: mlugg/setup-zig@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
       - name: Formatting
         run: zig fmt --check src build.zig
+      - name: Script syntax
+        run: |
+          python3 -m py_compile tools/ai-smoke/run.py tools/scenarios/run.py tools/ai-smoke/live.py
+          sh -n install.sh
       - name: Unit tests
         run: |
           # Each test root directly: the test runner prints a line per test as it
@@ -34,6 +41,9 @@ jobs:
             echo "== $root"
             zig test "$root" -lc
           done
+      - name: Unit tests (ReleaseSafe)
+        if: runner.os == 'Linux'
+        run: zig build test -Doptimize=ReleaseSafe
       - name: Offline smoke suite
         run: |
           zig build
