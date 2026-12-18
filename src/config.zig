@@ -21,6 +21,19 @@ pub fn isSecretEnvName(name: []const u8) bool {
     return false;
 }
 
+/// Shell commands the user configures to run before and after each bash tool
+/// call. Hooks are the user's own code and run with the user's authority;
+/// see docs/capabilities.md. Empty events are a no-op.
+pub const Hooks = struct {
+    /// Run before the bash command. The first non-zero exit blocks the command
+    /// and that hook's output becomes the tool result.
+    pre_bash: []const []const u8 = &.{},
+    /// Run after the bash command. Output is appended to the tool result.
+    post_bash: []const []const u8 = &.{},
+    /// Seconds a single hook may run before its process group is killed.
+    timeout_s: u32 = 10,
+};
+
 pub const Config = struct {
     model: []const u8 = "gpt-6-astra",
     provider: []const u8 = "openai-chat",
@@ -127,7 +140,32 @@ pub const Config = struct {
     /// a task and report on stderr if a bash call changes one: the instruction
     /// guard. It detects and records; it does not block.
     guard_instructions: bool = true,
+    /// Shell commands run around every bash tool call (pre_bash / post_bash)
+    /// with ZAIF_HOOK, ZAIF_COMMAND, ZAIF_WORKDIR and ZAIF_SESSION set. Empty
+    /// by default, so a config without hooks is unchanged.
+    hooks: Hooks = .{},
 };
+
+fn applyHooksObject(alloc: std.mem.Allocator, obj: std.json.ObjectMap, hooks: *Hooks) !void {
+    if (obj.get("pre_bash")) |v| {
+        if (v == .array) hooks.pre_bash = try dupeStringList(alloc, v.array);
+    }
+    if (obj.get("post_bash")) |v| {
+        if (v == .array) hooks.post_bash = try dupeStringList(alloc, v.array);
+    }
+    if (getInt(obj, "timeout_s")) |n| {
+        // A hook that hangs must not hang the loop: clamp to a sane window.
+        if (n >= 1 and n <= 600) hooks.timeout_s = @intCast(n);
+    }
+    for (obj.keys()) |key| {
+        if (!std.mem.eql(u8, key, "pre_bash") and
+            !std.mem.eql(u8, key, "post_bash") and
+            !std.mem.eql(u8, key, "timeout_s"))
+        {
+            std.debug.print("zaif: unknown hooks key \"{s}\"\n", .{key});
+        }
+    }
+}
 
 pub fn getStr(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     const v = obj.get(key) orelse return null;
@@ -196,7 +234,11 @@ pub fn applyConfigObject(alloc: std.mem.Allocator, obj: std.json.ObjectMap, cfg:
     const info = @typeInfo(Config).@"struct";
     inline for (info.field_names, info.field_types) |name, T| {
         if (obj.get(name)) |value| {
-            if (@typeInfo(T) == .pointer) {
+            if (@typeInfo(T) == .@"struct") {
+                if (std.mem.eql(u8, name, "hooks") and value == .object) {
+                    try applyHooksObject(alloc, value.object, &cfg.hooks);
+                }
+            } else if (@typeInfo(T) == .pointer) {
                 const child = @typeInfo(T).pointer.child;
                 if (child == u8) {
                     if (value == .string) @field(cfg, name) = try alloc.dupe(u8, value.string);
@@ -322,7 +364,19 @@ pub fn toJson(alloc: std.mem.Allocator, cfg: Config) ![]u8 {
     const info = @typeInfo(Config).@"struct";
     inline for (info.field_names, info.field_types) |name, T| {
         const value = @field(cfg, name);
-        if (@typeInfo(T) == .pointer) {
+        if (@typeInfo(T) == .@"struct") {
+            if (std.mem.eql(u8, name, "hooks")) {
+                var hm: std.json.ObjectMap = .{};
+                var pre = std.json.Array.init(a);
+                for (value.pre_bash) |item| try pre.append(.{ .string = item });
+                try hm.put(a, "pre_bash", .{ .array = pre });
+                var post = std.json.Array.init(a);
+                for (value.post_bash) |item| try post.append(.{ .string = item });
+                try hm.put(a, "post_bash", .{ .array = post });
+                try hm.put(a, "timeout_s", .{ .integer = @intCast(value.timeout_s) });
+                try om.put(a, name, .{ .object = hm });
+            }
+        } else if (@typeInfo(T) == .pointer) {
             const child = @typeInfo(T).pointer.child;
             if (child == u8) {
                 try om.put(a, name, .{ .string = value });
@@ -562,4 +616,69 @@ test "provider options parse, are validated and round-trip" {
     try std.testing.expect(defaults_doc.object.get("temperature").? == .null);
     try std.testing.expect(defaults_doc.object.get("max_tokens").? == .null);
     try std.testing.expect(defaults_doc.object.get("workdir").? == .null);
+}
+
+test "hooks config parses the pre_bash/post_bash arrays and timeout, and round-trips" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Hooks are off by default: empty events, a normal timeout waiting to be used.
+    var cfg: Config = .{};
+    try std.testing.expectEqual(@as(usize, 0), cfg.hooks.pre_bash.len);
+    try std.testing.expectEqual(@as(usize, 0), cfg.hooks.post_bash.len);
+    try std.testing.expectEqual(@as(u32, 10), cfg.hooks.timeout_s);
+
+    const raw =
+        \\{"hooks":{"pre_bash":["echo check","exit 1"],"post_bash":["printf done"],"timeout_s":7}}
+    ;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    try applyConfigObject(a, parsed.object, &cfg);
+    try std.testing.expectEqual(@as(usize, 2), cfg.hooks.pre_bash.len);
+    try std.testing.expectEqualStrings("echo check", cfg.hooks.pre_bash[0]);
+    try std.testing.expectEqualStrings("exit 1", cfg.hooks.pre_bash[1]);
+    try std.testing.expectEqual(@as(usize, 1), cfg.hooks.post_bash.len);
+    try std.testing.expectEqualStrings("printf done", cfg.hooks.post_bash[0]);
+    try std.testing.expectEqual(@as(u32, 7), cfg.hooks.timeout_s);
+
+    // The nested object survives serialisation and a second parse.
+    const text = try toJson(a, cfg);
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+    var back: Config = .{};
+    try applyConfigObject(a, doc.object, &back);
+    try std.testing.expectEqual(@as(usize, 2), back.hooks.pre_bash.len);
+    try std.testing.expectEqualStrings("exit 1", back.hooks.pre_bash[1]);
+    try std.testing.expectEqualStrings("printf done", back.hooks.post_bash[0]);
+    try std.testing.expectEqual(@as(u32, 7), back.hooks.timeout_s);
+}
+
+test "hooks config ignores wrong shapes and clamps the timeout" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // A string where an array belongs leaves that event empty; non-string
+    // items are dropped rather than failing the whole config.
+    const raw =
+        \\{"hooks":{"pre_bash":"echo not an array","post_bash":[1,"ok"],"timeout_s":0}}
+    ;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    var cfg: Config = .{};
+    try applyConfigObject(a, parsed.object, &cfg);
+    try std.testing.expectEqual(@as(usize, 0), cfg.hooks.pre_bash.len);
+    try std.testing.expectEqual(@as(usize, 1), cfg.hooks.post_bash.len);
+    try std.testing.expectEqualStrings("ok", cfg.hooks.post_bash[0]);
+    try std.testing.expectEqual(@as(u32, 10), cfg.hooks.timeout_s);
+
+    // A timeout that does not fit the field, or a hooks value that is not an
+    // object, is ignored instead of trapping.
+    const huge = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"hooks\":{\"timeout_s\":5000000000}}", .{});
+    var cfg_huge: Config = .{};
+    try applyConfigObject(a, huge.object, &cfg_huge);
+    try std.testing.expectEqual(@as(u32, 10), cfg_huge.hooks.timeout_s);
+
+    const not_obj = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"hooks\":[\"echo hi\"]}", .{});
+    var cfg_shape: Config = .{};
+    try applyConfigObject(a, not_obj.object, &cfg_shape);
+    try std.testing.expectEqual(@as(usize, 0), cfg_shape.hooks.pre_bash.len);
 }

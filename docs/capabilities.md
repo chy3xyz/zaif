@@ -53,6 +53,29 @@ when its name matches the filter. `zaif capabilities` reports the allow list,
 the suffixes, and the names present in its own environment that the filter
 would drop — never a value.
 
+### Hooks
+
+`hooks` in `config.json` adds user shell commands around each bash tool call
+(`src/hooks.zig`, called from `src/agent.zig:runTask`). They are your code and
+run with the same authority as the bash tool: `bash -lc` in the workdir, the
+bash environment plus the hook variables, no sandbox. They are not a boundary
+against prompt injection: the model can edit `config.json` with bash, and a
+hook only enforces the rule its author wrote.
+
+- `pre_bash` hooks run in order before the command with `ZAIF_HOOK`,
+  `ZAIF_COMMAND`, `ZAIF_WORKDIR` and `ZAIF_SESSION`. The first non-zero exit
+  (or timeout) blocks the command; the hook's stdout and stderr become the
+  tool result, clipped to 2000 characters and named
+  `[harness] pre_bash hook ...`. A passing hook is silent.
+- `post_bash` hooks run after the command with the same variables plus
+  `ZAIF_EXIT` and `ZAIF_ELAPSED_MS`; their output is appended to the tool
+  result and clipped to 2000 characters.
+- `timeout_s` (default 10, 1..600) kills the hook's process group, like the
+  bash timeout. Hook logs go to `<session>/log/hooks/<n>/outputs/`.
+
+Hook variables are added to a copy of the bash environment for the hook only;
+the bash command itself does not see them.
+
 ## What enters the prompt, and how far to trust it
 
 | Source | What is added | Trust |
@@ -61,6 +84,7 @@ would drop — never a value.
 | Task | your `-p` prompt or REPL line, and the later user messages in the transcript | the person at the keyboard: the highest-trust input, but still text the model can misread |
 | Persona / facet | the `## Persona` block: the session's `persona.md` or `persona_file`, or a named facet file | a file in your session/AI directory, as trusted as your account |
 | `instruction` | one prompt line from the session config | configuration text; same trust as the config |
+| Hooks | `pre_bash` / `post_bash` shell commands from `config.json`; a blocking hook's output, or appended post output, enters a tool result | your own config and code, the same authority as bash: not a boundary, and the model can edit the config |
 | Project instructions | `AGENTS.md` (`project_file`) found from the workdir up to the checkout root, clipped at `project_max_chars`, under `## Project instructions` | repository-controlled: untrusted until you read it; it can ask for anything bash can do. `--no-project` skips it for one run; `project_file: ""` disables the lookup |
 | Transcript | `transcript.json` and the items sent as the conversation; it includes every command output and reply, and the model can edit the file | untrusted text; stores command output, including anything secret a command printed; one command's output can prompt-inject the next turn |
 | Memory index | the `## Memory index` block from `memory/index.md` (clipped at `memory_max_chars`) plus note file names | agent-curated, so it holds anything the agent wrote; treat it like the transcript |
@@ -165,7 +189,9 @@ enforcement column names the function that reads the value.
 | `max_turns` | `1000` | The task loop runs `while (ag.meta.turn < cfg.max_turns)` (`src/agent.zig:runTask`); at the limit it writes `max_turns reached` to `result.md` and exits 1. The transcript is intact, so the next task continues. |
 | `max_cost_usd` | `0` (no limit) | Checked at the top of the loop, before the next request, against the session total and only when the price is known: `src/agent.zig:runTask`; prices in `src/meter.zig:costFor`. `--max-cost` and `/budget` change it. An unknown model reports cost `n/a`, so the budget never fires. |
 | `bash_timeout_s` | `120` | Default per-command timeout. `runTask` passes it to `bash_tool.run`, whose watchdog SIGKILLs the child's process group. The tool call's own `timeout_s` (1..86400) overrides it for that call. |
+| `hooks.timeout_s` | `10` | Per-hook timeout, clamped to 1..600 when the config is read (`src/config.zig:applyHooksObject`). `src/hooks.zig:runHook` passes it to `bash_tool.run`, whose watchdog kills the hook's process group; a timed-out `pre_bash` hook blocks the command. |
 | `tool_output_max_chars` | `40000` | How much of the merged output goes back into the transcript: head and tail with a `...truncated...` note naming the full file (`src/bash_tool.zig:readBodyTrimmed`, `truncateMiddle`). The full output in `<session>/log/outputs/<N>.out` stays readable. |
+| hook output | `2000` chars | `src/hooks.zig:bound` clips a blocking `pre_bash` hook's output and the appended `post_bash` output at a UTF-8 boundary, with a note saying how much was shown. |
 | `repeat_guard` | `5` | Stops a task after the same tool call with the same output in a row (`src/agent.zig:runTask`; `stableOutput` ignores the elapsed-time suffix). 0 turns both the note and the stop off. |
 | `request_max_retries` | `4` | Retries for one request on 408/409/429/5xx and connection errors, sleeping 1 s, 2 s, 3 s... (`src/agent.zig:runTask`, `shouldRetryRequest`). A retry is not attempted once reply text has streamed. |
 | `queue_timeout_s` | `900` | How long the `queue` provider waits for `<id>.reply.json` before returning a connection error (`src/queue.zig:call`). |
@@ -221,6 +247,9 @@ determined one. Use the OS account, a container or a VM for isolation.
 - **The instruction guard** — it reports a changed instruction source after the
   fact; it does not block or revert it, and a command can edit a file between
   two snapshots.
+- **Hooks** — your own shell commands around the bash tool, with the same
+  authority; a `pre_bash` hook can refuse a command but it cannot confine one,
+  and the config that defines the hooks is a file the agent can edit.
 
 The boundary is the OS account (a container or VM for untrusted work). See
 [docs/guide.md](guide.md#safety) for the short safety notes and
@@ -327,6 +356,7 @@ of an agent run are not applied. An invalid session name exits 2.
 | Topic | Where |
 | --- | --- |
 | the single tool, environment, limits, prompt assembly | `src/agent.zig`, `src/bash_tool.zig` |
+| hooks: user shell commands around the bash tool, their environment, timeout and output bound | `src/hooks.zig` |
 | fixed prompt, project instructions, skills, notes | `src/prompt.zig`, `src/prompt.md` |
 | the command registry and its prompt note | `src/registry.zig` |
 | persona, facet, memory, transcript | `src/persona.zig`, `src/facet.zig`, `src/memory.zig`, `src/session.zig` |

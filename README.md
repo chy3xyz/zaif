@@ -40,7 +40,7 @@ the agent may do.
 | Pillar | Now | Next |
 | --- | --- | --- |
 | Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal, pane titles in zeg and tmux, a phone key bar in `zaif web` | more host integrations, richer mobile editing |
-| FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images, `temperature`/`max_tokens`/`extra_headers`, usage hints and project commands in the prompt | more provider types, richer priming |
+| FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images, `temperature`/`max_tokens`/`extra_headers`, usage hints and project commands in the prompt, hooks around the bash tool | more provider types, richer priming |
 | Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md`, `zaif recall` search over memory, notes, transcript and life log, `instruction`, `zaif export` / `zaif import` session archives | richer recall |
 | Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry, instruction guard | a sandbox boundary beyond detection |
 
@@ -349,6 +349,38 @@ warnings and report off. The guard detects changes after the fact; it does not
 block, ask or revert them, and a command can edit a file between two
 snapshots. The real boundary is the OS account, a container or a VM.
 
+## Hooks
+
+Hooks are your own shell commands run around each bash tool call. They are
+off by default: leaving both lists empty does nothing.
+
+```json
+{
+  "hooks": {
+    "pre_bash": ["case \"$ZAIF_COMMAND\" in rm\\ *) echo 'refusing rm'; exit 1;; esac"],
+    "post_bash": ["printf 'exit %s in %s ms\\n' \"$ZAIF_EXIT\" \"$ZAIF_ELAPSED_MS\""],
+    "timeout_s": 10
+  }
+}
+```
+
+`pre_bash` hooks run in order before the command. The first non-zero exit
+blocks it: the model gets a tool result naming the hook, with that hook's
+merged stdout and stderr clipped to 2000 characters, instead of a command
+result. A passing pre hook stays quiet. `post_bash` hooks run after a command
+that was not blocked or interrupted; each hook's output is appended to the
+tool result (clipped to 2000 characters in total).
+
+Each hook runs `bash -lc` in the workdir with the bash tool's filtered
+environment plus `ZAIF_HOOK` (`pre_bash` or `post_bash`), `ZAIF_COMMAND`,
+`ZAIF_WORKDIR` and `ZAIF_SESSION` (the session name; `ZAIF_AI_SESSION` is the
+session directory). `post_bash` also gets `ZAIF_EXIT` and `ZAIF_ELAPSED_MS`.
+A hook that runs longer than `timeout_s` (default 10) is killed with its
+process group.
+
+Hooks are your own code and run with your user's authority - the same as the
+bash tool, no sandbox. `docs/capabilities.md` has the trust details.
+
 ## Configuration
 
 A session's `config.json` (all keys optional):
@@ -376,6 +408,7 @@ A session's `config.json` (all keys optional):
   "life_log": true,
   "command_registry": true,
   "guard_instructions": true,
+  "hooks": {"pre_bash": [], "post_bash": [], "timeout_s": 10},
   "repeat_guard": 5,
   "compact_over_tokens": 0,
   "compact_at_window_fraction": 0,
@@ -486,6 +519,10 @@ account for untrusted work.
   `guard` smoke case (a bash call that writes a skill file warns, is in
   the life log and in `zaif guard`; a quiet run clears it; the switch off is
   quiet).
+- hooks are covered by unit tests in `src/hooks.zig` and the `hooks` smoke
+  case (a pre_bash hook blocks a command with its output, a post_bash hook
+  appends output and sees the exit code, a hanging hook is killed at
+  `timeout_s`).
 - `tools/ai-smoke/live.py`: optional live-model evaluation
   (`ZAIF_AI_LIVE=1`, spends real tokens).
 

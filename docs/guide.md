@@ -77,6 +77,53 @@ after the fact, not enforcement: nothing is blocked or reverted, a command can
 edit a file between two snapshots, and the real boundary is still the OS
 account, container or VM.
 
+Hooks (`hooks` in `config.json`) are your own shell commands around a bash
+tool call. They run with your authority and are not a sandbox; a `pre_bash`
+hook can block a command (its output becomes the tool result) and
+`post_bash` sees the exit code and elapsed time. See [Hooks](#hooks) below.
+
+## Hooks
+
+Hooks are your own shell commands run around each bash tool call. They are
+off by default: an empty `pre_bash` or `post_bash` list does nothing.
+
+```json
+{
+  "hooks": {
+    "pre_bash": ["case \"$ZAIF_COMMAND\" in rm\\ *) echo 'refusing rm'; exit 1;; esac"],
+    "post_bash": ["printf 'exit %s in %s ms\\n' \"$ZAIF_EXIT\" \"$ZAIF_ELAPSED_MS\""],
+    "timeout_s": 10
+  }
+}
+```
+
+`pre_bash` hooks run in order before the command. The first hook that exits
+non-zero blocks the command: the model gets a tool result naming the hook
+and carrying that hook's merged stdout and stderr (clipped to 2000
+characters) instead of a command result. A pre hook that exits 0 is quiet.
+`post_bash` hooks run after a command that was not blocked or interrupted;
+each hook's output is appended to the tool result under a `[post_bash hook
+N]` line, clipped to 2000 characters in total.
+
+Each hook runs `bash -lc` in the workdir with the bash tool's (filtered)
+environment plus:
+
+| Variable | Value |
+| --- | --- |
+| `ZAIF_HOOK` | `pre_bash` or `post_bash` |
+| `ZAIF_COMMAND` | the command the model asked the bash tool to run |
+| `ZAIF_WORKDIR` | the workdir |
+| `ZAIF_SESSION` | the session name (`ZAIF_AI_SESSION` is still the session directory) |
+| `ZAIF_EXIT` | `post_bash` only: the command's exit code, empty when it was signalled or timed out |
+| `ZAIF_ELAPSED_MS` | `post_bash` only: how long the command took, in milliseconds |
+
+A hook that runs longer than `timeout_s` (default 10, at most 600) is killed
+with its process group; for a `pre_bash` hook that blocks the command like a
+non-zero exit. Hook output files are kept under
+`<session>/log/hooks/<n>/outputs/`. Hooks run with your user's authority and
+are not a sandbox: they are your code, but a model that can edit
+`config.json` with bash can change them. See [capabilities.md](capabilities.md).
+
 ## Command reference
 
 ```
@@ -498,6 +545,7 @@ directory (see above), field by field.
 | `life_log` | `true` | Write one JSON line per finished task to `<AI root>/life.log`; `zaif log` reads it |
 | `command_registry` | `true` | Count successful bash commands in `<AI root>/command-registry.json` and name the top ones in the prompt; `zaif commands` reads it |
 | `guard_instructions` | `true` | Snapshot the instruction files before a task and report on stderr, in the life log and in `<session>/state/guard.json` when bash changes one; `zaif guard` reads the report. Detects only, never blocks |
+| `hooks` | `{"pre_bash":[],"post_bash":[],"timeout_s":10}` | Shell commands run around each bash call: `pre_bash` can block with its output as the tool result, `post_bash` appends its bounded output; they run as you (see [Hooks](#hooks)) |
 
 Secret-looking variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
 `*_PASSWD`, `*_CREDENTIALS`) are stripped from the bash tool's environment, so

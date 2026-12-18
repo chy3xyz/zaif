@@ -45,6 +45,7 @@ const registry = @import("registry.zig");
 const facet = @import("facet.zig");
 const attach = @import("attach.zig");
 const guard = @import("guard.zig");
+const hooks = @import("hooks.zig");
 const host = @import("host.zig");
 
 pub const Config = config.Config;
@@ -1171,6 +1172,25 @@ fn runTask(ctx: *Ctx) !TaskResult {
                     ag.meta.bash_calls += 1;
                     seq += 1;
                     stderrPrint("[zaif] turn {d}: {s}\n", .{ ag.meta.turn, if (description.len > 0) description else cmd });
+                    // Hook logs live beside the command's output, one directory
+                    // per bash call, so their files cannot collide with outputs/.
+                    const hook_log_dir = try std.fmt.allocPrint(alloc, "{s}/hooks/{d}", .{ paths.log_dir, seq });
+                    defer alloc.free(hook_log_dir);
+                    if (try hooks.runPre(alloc, io, cfg.hooks, .{
+                        .command = cmd,
+                        .workdir = workdir,
+                        .session = ctx.session_name,
+                        .base_env = ctx.environ,
+                        .log_dir = hook_log_dir,
+                    })) |blocked| {
+                        // A pre_bash hook said no: the command never ran and its
+                        // refusal is the tool result the model reads.
+                        result_text = try a.dupe(u8, blocked);
+                        alloc.free(blocked);
+                        failed = true;
+                        ran_cmd = cmd;
+                        break :blk2;
+                    }
                     const rr = bash_tool.run(alloc, io, .{
                         .command = cmd,
                         .timeout_s = timeout_s,
@@ -1191,6 +1211,22 @@ fn runTask(ctx: *Ctx) !TaskResult {
                         // resume does not read a truncated output as complete.
                         result_text = try std.fmt.allocPrint(a, "{s}\n[harness] the command was interrupted with Ctrl+C", .{result_text});
                         failed = true;
+                    }
+                    // post_bash hooks see the command's exit code and duration;
+                    // their bounded output is appended to the tool result.
+                    if (!interrupt.requested() and cfg.hooks.post_bash.len > 0) {
+                        if (try hooks.runPost(alloc, io, cfg.hooks, .{
+                            .command = cmd,
+                            .workdir = workdir,
+                            .session = ctx.session_name,
+                            .base_env = ctx.environ,
+                            .log_dir = hook_log_dir,
+                            .exit_code = rr.exit_code,
+                            .elapsed_ms = @intFromFloat(rr.duration_s * 1000.0),
+                        })) |post_text| {
+                            result_text = try std.fmt.allocPrint(a, "{s}\n{s}", .{ result_text, post_text });
+                            alloc.free(post_text);
+                        }
                     }
                     // The command registry counts which commands succeed across
                     // runs; a failure is said on stderr and the task goes on.
@@ -2390,6 +2426,7 @@ test {
     _ = @import("host.zig");
     _ = @import("capabilities.zig");
     _ = @import("guard.zig");
+    _ = @import("hooks.zig");
     _ = @import("migrate.zig");
     _ = @import("export.zig");
 }

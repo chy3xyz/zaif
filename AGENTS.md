@@ -35,6 +35,7 @@ explains how to change it without breaking what is already there.
 | `src/host.zig` | the host pane title command: zeg via `ZAIF_PANE_ID`, tmux via `TMUX`/`TMUX_PANE`; builds the argv and spawns it |
 | `src/capabilities.zig` | the effective capability summary and `zaif capabilities` |
 | `src/guard.zig` | the instruction guard: sha256 snapshots of the instruction sources, change warnings, the life-log field, `state/guard.json` and `zaif guard` |
+| `src/hooks.zig` | hooks: user shell commands around the bash tool (a `pre_bash` hook can block with its output, `post_bash` appends output), their environment, timeout and output bound |
 | `src/session.zig` | the session format: path layout, transcript and meta load/save, format version checks |
 | `src/migrate.zig` | `zaif migrate`: upgrades session JSON to the current format, with backups, `--dry-run` and `--check` |
 | `src/export.zig` | `zaif export` / `zaif import`: the tar.gz session archive, manifest, validation and restore |

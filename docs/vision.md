@@ -39,6 +39,11 @@ built-in commands that are really on `PATH`, and the commands the workdir
 already names (`make` targets from a Makefile, `npm run` scripts from
 `package.json`), built once per run so the cached prefix stays stable.
 
+Hooks add user shell commands around each bash tool call: a `pre_bash` hook
+can block a command and its output becomes the tool result, `post_bash` sees
+`ZAIF_EXIT` and `ZAIF_ELAPSED_MS` and appends its output, output is clipped to
+2000 characters, and every hook has a timeout. Off by default.
+
 ### 3. Digital life and persona memory
 
 A session is an identity. The transcript, `meta.json`, `result.md` and the
@@ -160,3 +165,8 @@ The agent should be able to grow its own command surface:
    `temperature`, `max_tokens` and `extra_headers` reach both provider request
    bodies; the prompt carries one-line usage hints for installed built-ins and
    up to 12 Makefile targets / package.json scripts from the workdir.
+
+8. **next** - harness hooks: user shell commands around each bash tool call
+   (`pre_bash` can block and shows its output; `post_bash` appends output and
+   sees `ZAIF_EXIT` and `ZAIF_ELAPSED_MS`), with a timeout and bounded output,
+   off by default.
