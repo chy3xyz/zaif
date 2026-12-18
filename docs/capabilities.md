@@ -20,7 +20,7 @@ also carry `description` and `timeout_s`), and the harness runs
     bash -lc "<command>"
 
 with stdin ignored, stdout and stderr merged, and the current directory set to
-the session's `workdir` (`src/agent.zig:runTask`, `src/bash_tool.zig:run`). An
+the session's `workdir` (`src/agent/task.zig:runTask`, `src/bash_tool.zig:run`). An
 unknown tool name is refused with `unknown tool ... (only bash is available)`.
 The commands the prompt names (`rg`, `git`, `python3`, ...) are not tools in
 their own right; they are commands that the bash tool can call.
@@ -42,7 +42,7 @@ Each call's full output is written to `<session>/log/outputs/<N>.out`, owner-onl
 
 ### The bash environment
 
-`src/agent.zig:inheritEnviron` copies zaif's environment for the bash child,
+`src/agent/env.zig:inheritEnviron` copies zaif's environment for the bash child,
 dropping variables whose name ends in `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`,
 `_PASSWD` or `_CREDENTIALS` (case-insensitive; `config.secret_env_suffixes`,
 `config.isSecretEnvName`) unless `bash_env_allow` lists that exact name. It
@@ -61,7 +61,7 @@ would drop — never a value.
 ### Hooks
 
 `hooks` in `config.json` adds user shell commands around each bash tool call
-(`src/hooks.zig`, called from `src/agent.zig:runTask`). They are your code and
+(`src/hooks.zig`, called from `src/agent/task.zig:runTask`). They are your code and
 run with the same authority as the bash tool: `bash -lc` in the workdir, the
 bash environment plus the hook variables, no sandbox. They are not a boundary
 against prompt injection: the model can edit `config.json` with bash, and a
@@ -248,7 +248,7 @@ its session while it runs: `<session dir>/attach.sock` (`attach.socket_name`).
 When that path would exceed the OS limit it is
 `<AI root>/attach/<16 hex>.sock` (`src/attach.zig:socketPath`). The socket is
 0600 in the 0700 session directory, is removed when the REPL exits, and is
-created only by a REPL: a one-shot `-p` run has none (`src/agent.zig:runRepl`
+created only by a REPL: a one-shot `-p` run has none (`src/agent/repl.zig:runRepl`
 calls `attach.Server.start`).
 
 `zaif attach --session NAME` connects to it. An attached client sees the REPL's
@@ -267,36 +267,36 @@ enforcement column names the function that reads the value.
 
 | Knob | Default | What it limits, and where it is enforced |
 | --- | --- | --- |
-| `max_turns` | `1000` | The task loop runs `while (ag.meta.turn < cfg.max_turns)` (`src/agent.zig:runTask`); at the limit it writes `max_turns reached` to `result.md` and exits 1. The transcript is intact, so the next task continues. |
-| `max_cost_usd` | `0` (no limit) | Checked at the top of the loop, before the next request, against the session total and only when the price is known: `src/agent.zig:runTask`; prices in `src/meter.zig:costFor`. `--max-cost` and `/budget` change it. An unknown model reports cost `n/a`, so the budget never fires. |
+| `max_turns` | `1000` | The task loop runs `while (ag.meta.turn < cfg.max_turns)` (`src/agent/task.zig:runTask`); at the limit it writes `max_turns reached` to `result.md` and exits 1. The transcript is intact, so the next task continues. |
+| `max_cost_usd` | `0` (no limit) | Checked at the top of the loop, before the next request, against the session total and only when the price is known: `src/agent/task.zig:runTask`; prices in `src/meter.zig:costFor`. `--max-cost` and `/budget` change it. An unknown model reports cost `n/a`, so the budget never fires. |
 | `bash_timeout_s` | `120` | Default per-command timeout. `runTask` passes it to `bash_tool.run`, whose watchdog SIGKILLs the child's process group. The tool call's own `timeout_s` (1..86400) overrides it for that call. |
 | `hooks.timeout_s` | `10` | Per-hook timeout, clamped to 1..600 when the config is read (`src/config.zig:applyHooksObject`). `src/hooks.zig:runHook` passes it to `bash_tool.run`, whose watchdog kills the hook's process group; a timed-out `pre_bash` hook blocks the command. |
 | `tool_output_max_chars` | `40000` | How much of the merged output goes back into the transcript: head and tail with a `...truncated...` note naming the full file (`src/bash_tool.zig:readBodyTrimmed`, `truncateMiddle`). The full output in `<session>/log/outputs/<N>.out` stays readable. |
 | hook output | `2000` chars | `src/hooks.zig:bound` clips a blocking `pre_bash` hook's output and the appended `post_bash` output at a UTF-8 boundary, with a note saying how much was shown. |
 | `sandbox` | `off` | `off`, `read-only` or `workspace`: the OS file-write and network boundary around the bash child (`src/sandbox.zig`, wired in `src/bash_tool.zig:run`). See [The bash sandbox](#the-bash-sandbox). |
 | `sandbox_network` | `false` | Allow the sandboxed bash child to use the network at all; ignored when the sandbox is off. |
-| `repeat_guard` | `5` | Stops a task after the same tool call with the same output in a row (`src/agent.zig:runTask`; `stableOutput` ignores the elapsed-time suffix). 0 turns both the note and the stop off. |
-| `request_max_retries` | `4` | Retries for one request on 408/409/429/5xx and connection errors, sleeping 1 s, 2 s, 3 s... (`src/agent.zig:runTask`, `shouldRetryRequest`). A retry is not attempted once reply text has streamed. |
+| `repeat_guard` | `5` | Stops a task after the same tool call with the same output in a row (`src/agent/task.zig:runTask`; `stableOutput` ignores the elapsed-time suffix). 0 turns both the note and the stop off. |
+| `request_max_retries` | `4` | Retries for one request on 408/409/429/5xx and connection errors, sleeping 1 s, 2 s, 3 s... (`src/agent/task.zig:runTask`, `shouldRetryRequest`). A retry is not attempted once reply text has streamed. |
 | `queue_timeout_s` | `900` | How long the `queue` provider waits for `<id>.reply.json` before returning a connection error (`src/queue.zig:call`). |
 | `mcp_timeout_s` | `30` | Deadline for each MCP JSON-RPC request and handshake wait (`src/mcp.zig:Client.readLine`); on expiry the server's process group is killed. Config accepts 1..3600. |
-| `context_window` | `0` | The assumed model window for the 85 % headroom warning and the `compact_at_window_fraction` trigger (`src/agent.zig:contextWindow`; 0 guesses from the model name with `src/context.zig:windowFor`; an unknown model stays quiet). It is an estimate, never a hard block: a real "too long" refusal goes to `shrinkForContextOverflow`. |
-| `compact_after_turns` | `3` | How many recent assistant turns stay intact when compaction runs (`src/agent.zig:runTask` calls `compactItems` with this number). |
-| `compact_over_tokens` | `0` (never) | Compaction triggers once the last request used more than this many tokens (`src/agent.zig:shouldCompact`). |
-| `compact_at_window_fraction` | `0` (never) | Compaction triggers once the last request used more than this share of `context_window` (`src/agent.zig:shouldCompact`). |
+| `context_window` | `0` | The assumed model window for the 85 % headroom warning and the `compact_at_window_fraction` trigger (`src/agent/compact.zig:contextWindow`; 0 guesses from the model name with `src/context.zig:windowFor`; an unknown model stays quiet). It is an estimate, never a hard block: a real "too long" refusal goes to `shrinkForContextOverflow`. |
+| `compact_after_turns` | `3` | How many recent assistant turns stay intact when compaction runs (`src/agent/task.zig:runTask` calls `compactItems` with this number). |
+| `compact_over_tokens` | `0` (never) | Compaction triggers once the last request used more than this many tokens (`src/agent/compact.zig:shouldCompact`). |
+| `compact_at_window_fraction` | `0` (never) | Compaction triggers once the last request used more than this share of `context_window` (`src/agent/compact.zig:shouldCompact`). |
 
 Compaction changes only the request view for that turn: old tool output is
 elided in the copy sent to the provider (`compactItems`); `transcript.json`
 keeps the full text. If the provider answers 400/413 with a context-length
 message, the agent drops the oldest half of the conversation (keeping at least
 two user messages), at most twice per run, and saves the previous transcript
-under `state/trim-N.json` (`src/agent.zig:shrinkForContextOverflow`,
+under `state/trim-N.json` (`src/agent/compact.zig:shrinkForContextOverflow`,
 `trimOldTurns`).
 
 Other size knobs: `project_max_chars` (8000) bounds the AGENTS.md text
 (`src/prompt.zig:loadProjectInstructions`); `persona_max_chars` (4000) and
 `memory_max_chars` (4000) bound those blocks (`src/persona.zig:load`,
 `src/memory.zig:loadIndex`); `image_max_pixels` (2500000) resizes a larger
-image before it is attached (`src/agent.zig:resizeImage`); `report_changes`
+image before it is attached (`src/agent/images.zig:resizeImage`); `report_changes`
 and `life_log` switch the change report and the life log; `command_registry`
 switches the registry recording and its prompt note (200 commands max, top 8
 in the prompt); the MCP prompt note is capped at 1200 characters, 8 servers

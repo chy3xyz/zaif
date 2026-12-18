@@ -1,6 +1,6 @@
 //! Anthropic Messages API client (FreeHand Anthropic provider equivalent).
 //! Converts the OpenAI-chat-shaped transcript items (user/assistant/tool
-//! messages as stored by agent.zig) into Anthropic wire format at request time.
+//! messages as stored by the agent core) into Anthropic wire format at request time.
 
 const std = @import("std");
 const interrupt = @import("interrupt.zig");

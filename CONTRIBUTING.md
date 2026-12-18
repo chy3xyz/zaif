@@ -82,7 +82,7 @@ zaif is built around a few choices; a change that fights them is a hard sell:
 
 | Area | Files |
 | --- | --- |
-| the loop, prompts, sessions | `src/agent.zig`, `src/prompt.zig`, `src/session.zig` |
+| the loop, prompts, sessions | `src/agent.zig` (facade), `src/agent/*.zig`, `src/prompt.zig`, `src/session.zig` |
 | the bash tool and its boundary | `src/bash_tool.zig`, `src/sandbox.zig`, `src/hooks.zig` |
 | memory, persona, facets, recall | `src/memory.zig`, `src/persona.zig`, `src/facet.zig`, `src/recall.zig` |
 | providers | `src/provider.zig`, `src/anthropic.zig`, `src/sse.zig` |

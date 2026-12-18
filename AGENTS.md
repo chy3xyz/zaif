@@ -23,7 +23,7 @@ the processes and threads, the state layout and where a new subcommand goes.
 
 | Path | What |
 | --- | --- |
-| `src/agent.zig` and the modules it imports | the agent core: turn loop, bash tool, transcript, providers, meter, prompt and skills |
+| `src/agent.zig` (facade) + `src/agent/*.zig` | the agent core: turn loop, sessions, transcript, prompt assembly, compaction, images, result and life log; `src/agent/` is mapped in docs/architecture.md |
 | `src/probe.zig` | bounded connect: non-blocking connect under one deadline, the request goes out on the address that answered; keeps SNI on the real host name |
 | `src/queue.zig` | the zero-token `queue` provider: request and reply files in `api_base`, no API call |
 | `src/skills.zig` | `zaif skills`: the merged skills view and the file checks |

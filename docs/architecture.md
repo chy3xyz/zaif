@@ -14,14 +14,15 @@ under `src/web/`).
 
 ## Module map
 
-`src/main.zig` is the only executable root. `src/agent.zig` is the hub. The
-other root modules are used either from `main.zig`, from `agent.zig`, or from
-both. `src/web/` is a module of its own.
+`src/main.zig` is the only executable root. `src/agent.zig` is the public
+facade of the agent core; its implementation is the `src/agent/` directory.
+The other root modules are used either from `main.zig`, from the agent core,
+or from both. `src/web/` is a module of its own.
 
 | File | Responsibility |
 | --- | --- |
 | `src/main.zig` | argv to `Args` (`parseArgs`), `--help`/`--version`, dispatch to the subcommand modules, then `agent.run` for one task or the REPL; the `zaif web` entry |
-| `src/agent.zig` | the loop: `run` opens the session, `runTask` runs one task, `runRepl` runs the interactive loop; transcript load/save/adoption, compaction, prompt assembly, result and life log |
+| `src/agent.zig` | the public facade of the agent core (`run`, `RunOpts`, `Config`, `Meta`, ...) and the agent test root; the code is in the `src/agent/` table below |
 | `src/config.zig` | `Config` schema and defaults, shared/session JSON merge, range validation, serialisation |
 | `src/session.zig` | on-disk `Paths`, `meta.json`, transcript version classification, session listing and totals |
 | `src/provider.zig` | OpenAI chat-completions client, streaming, the `bash` tool spec, `Reply` |
@@ -63,9 +64,28 @@ both. `src/web/` is a module of its own.
 
 `main.zig` imports `agent.zig` for the run/REPL path, imports each subcommand
 module directly (`skills`, `persona`, `migrate`, ...), and `web/cli.zig` for
-`zaif web`. `agent.zig` is the hub: the `@import` list at the top of
-`src/agent.zig` is the agent core, and it re-exports the handful of helpers
-main needs (`Config`, `Meta`, `listSessionInfos`, ...).
+`zaif web`. `src/agent.zig` is the facade of the agent core and re-exports the
+handful of helpers main needs (`Config`, `Meta`, `listSessionInfos`, ...).
+The code lives in `src/agent/`: `run.zig` leads to `task.zig` (one task) or
+`repl.zig` (the interactive loop), and the rest are the pieces around them.
+
+### The agent core (`src/agent/`)
+
+| File | Responsibility |
+| --- | --- |
+| `src/agent/task.zig` | one task: the multi-turn loop (`runTask`) — model call, tool execution, meter note, save; retries and streaming |
+| `src/agent/run.zig` | `run`: session setup and the headless / REPL dispatch |
+| `src/agent/repl.zig` | the interactive REPL, its `/commands`, and config saves |
+| `src/agent/ctx.zig` | `RunOpts`, `TaskResult`, `Agent`, `Ctx`: the in-memory state of a run |
+| `src/agent/prompt.zig` | the persona/facet and memory blocks, `composeSystemPrompt` |
+| `src/agent/transcript.zig` | transcript load, item construction, save and external adoption |
+| `src/agent/result.zig` | `result.md`: answer, failure reason, meter line, changed files |
+| `src/agent/images.zig` | prompt images: discovery, validation, resize, attach and strip |
+| `src/agent/compact.zig` | context pressure: elide old output, trim turns, repeat guard, `contextWindow` |
+| `src/agent/lifecycle.zig` | instruction-guard change reports and the life-log entry |
+| `src/agent/output.zig` | stdout/stderr (also mirrored to an attached terminal) and the pane title |
+| `src/agent/env.zig` | the bash tool environment and its secret filter |
+| `src/agent/util.zig` | small shared helpers of the agent core |
 
 Leaf helpers do not reach up: `config.zig`, `session.zig`, `context.zig`,
 `meter.zig`, `interrupt.zig`, `changes.zig`, `sandbox.zig`, `host.zig` and
@@ -192,7 +212,7 @@ global event loop and no daemon. Unit tests instead use
 | `<session>/transcript.json` | `saveTranscript` | format 1: `{version, items}` — the source of truth |
 | `<session>/state/meta.json` | `session.zig` | counters, `transcript_sha`, `saved_len`, model, format 1 |
 | `<session>/state/transcript.last_good.json` | `saveTranscript` | last copy without a pending external edit |
-| `<session>/state/trim-<N>.json` | `agent.zig` | pre-trim snapshot before a context-overflow trim |
+| `<session>/state/trim-<N>.json` | `agent/compact.zig` | pre-trim snapshot before a context-overflow trim |
 | `<session>/state/guard.json` | `guard.zig` | last instruction-guard baseline and changes |
 | `<session>/state/session.lock` | `agent.run` | flock: one agent per session |
 | `<session>/attach.sock` | `attach.zig` | runtime only; REPL's Unix socket (0600) |
@@ -304,9 +324,10 @@ the receiver frees with the allocator that allocated it.
 
 ### A new module
 
-Put it in `src/<name>.zig` (or `src/web/<name>.zig`), import it from
-`agent.zig` (or the web file that owns it), add its test import to the
-matching test block, and add a row above. The direction to keep is: leaf
+Put it in `src/<name>.zig` (or `src/web/<name>.zig`); for agent-core code add a
+module under `src/agent/` and re-export what `src/agent.zig` should expose.
+Import it from the agent core (or the web file that owns it), add its test
+import to the matching test block, and add a row above. The direction to keep is: leaf
 utilities import only `std` (and config/session), the agent hub imports them,
 `main.zig` imports the hub; web does not import the agent. Do not grow
 `parseArgs`/`main` with the body of a subcommand — the body belongs in its
