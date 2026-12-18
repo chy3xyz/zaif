@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zaif — a terminal-native personal agent</title>
+<meta name="description" content="zaif is a terminal-native personal AI agent: one static Zig binary, one bash tool, a persona that persists, memory that outlives the session, and a CLI that grows.">
+<meta property="og:title" content="zaif — a terminal-native personal agent">
+<meta property="og:description" content="One static Zig binary. One bash tool. A memory that outlives the session — and a command line that grows.">
+<style>
+:root { color-scheme: dark; --bg:#0b0e13; --panel:#121722; --line:#222b3a; --text:#dfe6f2; --muted:#8b97ad; --accent:#7ee787; --accent2:#79c0ff; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+a { color:var(--accent2); text-decoration:none; }
+a:hover { text-decoration:underline; }
+code, pre { font-family: inherit; }
+.wrap { max-width: 980px; margin: 0 auto; padding: 0 24px; }
+header { border-bottom:1px solid var(--line); position:sticky; top:0; background:rgba(11,14,19,.92); backdrop-filter: blur(6px); z-index:5; }
+header .wrap { display:flex; align-items:center; gap:18px; height:56px; }
+.brand { font-weight:700; font-size:20px; color:var(--text); }
+nav { margin-left:auto; display:flex; gap:16px; flex-wrap:wrap; font-size:14px; }
+nav a { color:var(--muted); }
+h1 { font-size: clamp(32px, 6vw, 56px); line-height:1.12; margin:64px 0 16px; letter-spacing:-1px; }
+h1 em { color:var(--accent); font-style:normal; }
+.lead { color:var(--muted); font-size:19px; max-width:760px; }
+.hero { padding-bottom:20px; }
+.install { display:flex; align-items:center; gap:12px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 16px; margin:28px 0 8px; width:fit-content; max-width:100%; overflow:auto; }
+.install code { white-space:pre; }
+.small { color:var(--muted); font-size:13px; }
+.stats { display:flex; gap:28px; flex-wrap:wrap; margin:28px 0 12px; padding:16px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+.stats b { display:block; font-size:20px; color:var(--text); }
+.stats span { color:var(--muted); font-size:13px; }
+section { padding: 56px 0 8px; }
+h2 { font-size:26px; margin:0 0 18px; }
+.grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap:16px; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px 20px; }
+.card h3 { margin:0 0 8px; font-size:17px; }
+.card p { margin:0; color:var(--muted); font-size:14px; }
+pre.term { background:#05070b; border:1px solid var(--line); border-radius:12px; padding:20px; overflow:auto; font-size:14px; line-height:1.55; margin:0; }
+.c { color:var(--muted); } .g { color:var(--accent); } .b { color:var(--accent2); }
+table { border-collapse:collapse; width:100%; font-size:14px; }
+th, td { border-bottom:1px solid var(--line); text-align:left; padding:10px 12px; vertical-align:top; }
+th { color:var(--muted); font-weight:600; }
+ul.docs { list-style:none; padding:0; margin:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; }
+ul.docs li { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 16px; }
+ul.docs b { display:block; }
+footer { border-top:1px solid var(--line); margin-top:64px; padding:28px 0 48px; color:var(--muted); font-size:13px; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior:smooth; } }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a class="brand" href="#">zaif</a>
+  <nav>
+    <a href="#features">Features</a>
+    <a href="#tour">Tour</a>
+    <a href="#compare">Compare</a>
+    <a href="https://github.com/chy3xyz/zaif/blob/main/docs/guide.md">Guide</a>
+    <a href="https://github.com/chy3xyz/zaif">GitHub</a>
+  </nav>
+</div></header>
+
+<main class="wrap">
+<section class="hero">
+  <h1>Your terminal agent,<br>with a <em>memory</em>.</h1>
+  <p class="lead">zaif is a terminal-native personal agent: one static Zig binary,
+  one bash tool, a persona that persists, a memory the agent curates, a life log of
+  everything it did — and a command line that grows while you work.</p>
+  <div class="install"><code>curl -fsSL https://raw.githubusercontent.com/chy3xyz/zaif/main/install.sh | sh</code></div>
+  <p class="small">macOS (arm64, x86_64) · Linux (x86_64, aarch64, musl) · one 2.5 MB binary · no runtime · MIT</p>
+  <div class="stats">
+    <div><b>0.8.0</b><span>latest release</span></div>
+    <div><b>225</b><span>unit tests</span></div>
+    <div><b>55</b><span>smoke cases</span></div>
+    <div><b>6</b><span>scenario stories</span></div>
+    <div><b>0</b><span>runtime dependencies</span></div>
+  </div>
+</section>
+
+<section id="features">
+<h2>What makes zaif different</h2>
+<div class="grid">
+  <div class="card"><h3>A persistent identity</h3><p>A session keeps a transcript it can edit, a <code>persona.md</code> you write, named facets that share one memory store, a memory index the agent curates, and a <code>life.log</code>. <code>zaif recall</code> searches it all.</p></div>
+  <div class="card"><h3>One tool, no ceremony</h3><p><code>bash -lc</code> in your workdir. Everything else is a file: streaming output, a live meter, budgets, compaction, a loop guard, images.</p></div>
+  <div class="card"><h3>A CLI that grows</h3><p>extra_tools, autocli adapters, a zcli bridge, an MCP bridge, and a command registry that remembers which commands paid off and puts them in the next prompt.</p></div>
+  <div class="card"><h3>A capability model you can read</h3><p>Every limit is in <code>docs/capabilities.md</code>, with where it is enforced. The optional OS sandbox uses Seatbelt on macOS and bubblewrap on Linux. Hooks add your own rules.</p></div>
+  <div class="card"><h3>Your terminal, everywhere</h3><p><code>zaif attach</code> a second terminal to a running REPL, or open a browser terminal with <code>zaif web</code> — shared PTY, read-only token, phone key bar, tmux pane titles.</p></div>
+  <div class="card"><h3>Everything is yours</h3><p>Plain JSON files (0600), a versioned session format with <code>zaif migrate</code>, <code>zaif export</code> / <code>zaif import</code>, no database, no required service.</p></div>
+</div>
+</section>
+
+<section id="tour">
+<h2>A five-minute tour</h2>
+<pre class="term"><span class="c">$</span> curl -fsSL https://raw.githubusercontent.com/chy3xyz/zaif/main/install.sh | sh
+<span class="c">$</span> export OPENAI_API_KEY=sk-...
+<span class="c">$</span> zaif -p "find the failing test and fix it"
+<span class="g">✓</span> bash: zig build test   <span class="c">… 1 failing test</span>
+<span class="g">✓</span> bash: vite test      <span class="c">… fixed src/num.zig, added a test</span>
+<span class="c">  result.md written · life.log +1 · 4,812 tokens · $0.07</span>
+
+<span class="c">$</span> zaif facet init engineer   <span class="c"># a named voice</span>
+<span class="c">$</span> zaif facet use engineer    <span class="c"># shares one memory store</span>
+<span class="c">$</span> zaif recall "negative numbers"
+<span class="b">memory/index.md:12:</span> negative numbers — parse the sign before the digits
+<span class="b">log/result.md:3:</span>   fixed src/num.zig
+
+<span class="c">$</span> zaif capabilities          <span class="c"># what it may do, enforced where</span>
+<span class="c">$</span> zaif export --session default -o session.tar.gz</pre>
+<p class="small">Illustrative. The real handbook is <a href="https://github.com/chy3xyz/zaif/blob/main/docs/guide.md">docs/guide.md</a>.</p>
+</section>
+
+<section id="compare">
+<h2>How it compares</h2>
+<p class="lead">zaif is deliberately small — about 20k lines of Zig, no runtime, one bash tool,
+plain files for state. It is not a superset of the large hosted coding agents; it is a
+different bet.</p>
+<table>
+<tr><th></th><th>zaif</th><th>a typical terminal coding agent</th></tr>
+<tr><td>shape</td><td>one static Zig binary (~2.5 MB)</td><td>Node / Python / Rust runtime</td></tr>
+<tr><td>loop</td><td>one tool: bash in the workdir</td><td>a tool set: edit, read, grep, patch…</td></tr>
+<tr><td>memory</td><td>persona, facets, memory index, life log, recall</td><td>project instructions + session logs</td></tr>
+<tr><td>self-extension</td><td>command registry, autocli/zcli bridge, MCP bridge</td><td>plugins, MCP, skills</td></tr>
+<tr><td>sandbox</td><td>opt-in (Seatbelt / bwrap)</td><td>often on by default</td></tr>
+<tr><td>providers</td><td>OpenAI-compatible + Anthropic</td><td>typically many more</td></tr>
+<tr><td>browser terminal</td><td>built in</td><td>rare</td></tr>
+</table>
+<p class="small">The long, honest version: <a href="https://github.com/chy3xyz/zaif/blob/main/docs/comparison.md">docs/comparison.md</a>.</p>
+</section>
+
+<section>
+<h2>Read</h2>
+<ul class="docs">
+  <li><a href="https://github.com/chy3xyz/zaif/blob/main/docs/guide.md"><b>The guide</b>commands, config, budgets, providers, skills, testing</a></li>
+  <li><a href="https://github.com/chy3xyz/zaif/blob/main/docs/capabilities.md"><b>Capabilities</b>what the agent may do, and where each limit is enforced</a></li>
+  <li><a href="https://github.com/chy3xyz/zaif/blob/main/docs/why-zaif.md"><b>Why zaif</b>the idea and the design bets</a></li>
+  <li><a href="https://github.com/chy3xyz/zaif/blob/main/docs/comparison.md"><b>Comparison</b>how it compares with other terminal agents</a></li>
+  <li><a href="https://github.com/chy3xyz/zaif/blob/main/docs/session-format.md"><b>Session format</b>the versioned contract, v1</a></li>
+  <li><a href="https://github.com/chy3xyz/zaif/blob/main/CHANGELOG.md"><b>Changelog</b>what shipped in each release</a></li>
+</ul>
+</section>
+</main>
+
+<footer><div class="wrap">
+  <p>zaif · MIT · <a href="https://github.com/chy3xyz/zaif">GitHub</a> · <a href="https://github.com/chy3xyz/zaif/releases">Releases</a> · <a href="https://github.com/chy3xyz/zaif/blob/main/CONTRIBUTING.md">Contributing</a></p>
+  <p>There is no account and no telemetry. Your agent runs where you do.</p>
+</div></footer>
+</body>
+</html>
