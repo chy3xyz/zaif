@@ -33,6 +33,7 @@ explains how to change it without breaking what is already there.
 | `src/zcli.zig` | the zcli bridge: zcli on PATH and whether the workdir is a zcli project |
 | `src/attach.zig` | `zaif attach`: the per-session Unix socket a REPL serves, and the client relay into it |
 | `src/host.zig` | the host pane title command: zeg via `ZAIF_PANE_ID`, tmux via `TMUX`/`TMUX_PANE`; builds the argv and spawns it |
+| `src/sandbox.zig` | the optional bash sandbox: mode parsing, the macOS seatbelt profile and argv, the Linux bubblewrap argv, the prompt line and the capability fields |
 | `src/capabilities.zig` | the effective capability summary and `zaif capabilities` |
 | `src/guard.zig` | the instruction guard: sha256 snapshots of the instruction sources, change warnings, the life-log field, `state/guard.json` and `zaif guard` |
 | `src/session.zig` | the session format: path layout, transcript and meta load/save, format version checks |
@@ -91,5 +92,9 @@ runs against a scripted provider, with no network and no key). Add the case to
 
 ## What zaif is not
 
-Not a sandbox: the bash tool runs as the user. Do not claim otherwise in docs
-or in a release note.
+By default the bash tool is not sandboxed: it runs as the user. The optional
+`sandbox` mode adds an OS file-write and network boundary for the bash child
+and its descendants (see `docs/capabilities.md`); it does not cover reads,
+process execution or other processes acting for the command, and it is not a
+full security sandbox. Do not claim more than that in docs or in a release
+note.

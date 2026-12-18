@@ -7,8 +7,10 @@ function names are the place to check when this page and the code disagree.
 one session (see [Checking a session](#checking-a-session-zaif-capabilities)).
 
 The short version: one `bash` tool, running as the invoking user, with no
-sandbox and no confirmation prompt. Everything else here is about what reaches
-the model and what keeps a loop bounded — and none of it changes that.
+confirmation prompt. By default it has no sandbox; `sandbox: "workspace"` or
+`"read-only"` adds an OS-enforced bound on file writes and (unless
+`sandbox_network: true`) network access for the bash child. Everything else
+here is about what reaches the model and what keeps a loop bounded.
 
 ## Authority: the one bash tool
 
@@ -23,13 +25,16 @@ unknown tool name is refused with `unknown tool ... (only bash is available)`.
 The commands the prompt names (`rg`, `git`, `python3`, ...) are not tools in
 their own right; they are commands that the bash tool can call.
 
-There is no sandbox, no allow-list and no confirmation prompt. The child is the
-same OS user as zaif: it can read and write every file that user can, connect
-wherever that user can, and start any process that user can. The workdir is
-only the starting directory, not a jail: a command can `cd` elsewhere, use
-absolute paths, reach the network and start a process that outlives the call.
-The timeout kills the process group that was started for that call; it cannot
-stop work that left the group (a daemonised process, for example).
+With the default `sandbox: "off"` there is no sandbox, no allow-list and no
+confirmation prompt. The child is the same OS user as zaif: it can read and
+write every file that user can, connect wherever that user can, and start any
+process that user can. The workdir is only the starting directory, not a jail:
+a command can `cd` elsewhere, use absolute paths, reach the network and start
+a process that outlives the call. The timeout kills the process group that was
+started for that call; it cannot stop work that left the group (a daemonised
+process, for example). `sandbox: "workspace"` or `"read-only"` bounds the
+file writes and network access of that child tree — see
+[The bash sandbox](#the-bash-sandbox).
 
 Each call's full output is written to `<session>/log/outputs/<N>.out`, owner-only
 (0600). The transcript receives the trimmed result described under
@@ -52,6 +57,57 @@ the zaif process for its requests and is kept out of the bash environment only
 when its name matches the filter. `zaif capabilities` reports the allow list,
 the suffixes, and the names present in its own environment that the filter
 would drop — never a value.
+
+## The bash sandbox
+
+`sandbox` in `config.json` is `"off"` (the default), `"workspace"` or
+`"read-only"`; `sandbox_network` (default `false`) says whether the sandboxed
+command may use the network. It is a boundary around the bash child and its
+descendants only: the zaif process, its provider requests, the web gateway and
+the attach socket are not sandboxed.
+
+| Value | File writes | Network |
+| --- | --- | --- |
+| `off` | unrestricted, as before | unrestricted |
+| `read-only` | denied (`file-write*` on macOS; a read-only root on Linux) | denied unless `sandbox_network` |
+| `workspace` | only under the workdir, `/tmp` and `<session>/log/outputs` | denied unless `sandbox_network` |
+
+- **macOS** runs the shell under `sandbox-exec -p <profile>`
+  (`src/sandbox.zig:seatbeltProfile`): `(allow default)` leaves reads and
+  process execution open, `(deny file-write*)` plus last-match exceptions
+  allows writes only to the granted subtrees and `/dev/null`, and
+  `(deny network*)` is added unless `sandbox_network` is set. Seatbelt is
+  inherited by every descendant process.
+- **Linux** uses `bwrap` when it is on `PATH` (`src/sandbox.zig:bwrapArgv`):
+  `--ro-bind / /`, `--dev /dev`, `--proc /proc`, writable `--bind`s for the
+  granted paths in workspace mode, `--unshare-net` unless the network is
+  allowed, and `--die-with-parent`. bwrap needs unprivileged user namespaces
+  (or a setuid install); if it cannot start, its error is the command output.
+- **A missing helper is not a fallback.** When `sandbox` is not `off` and the
+  helper (`sandbox-exec` or `bwrap`) is not on the bash tool's `PATH`, or the
+  mode is not one of the three values, the bash call returns an `[error] ...`
+  tool result saying so and the command is not run. It never executes
+  unsandboxed.
+- **Paths** are resolved before the rule is built (`/tmp` is `/private/tmp` on
+  macOS), so a symlink that points out of the workdir does not grant a write
+  (a hard link to a file is the same inode and is not stopped). The allowed
+  subtrees are the whole workdir, all of `/tmp` and `<session>/log/outputs`; a
+  command may still rewrite any file there.
+- `sandbox_network: true` removes the denial completely: it is not a
+  destination allow-list. `zaif capabilities` reports `sandbox`,
+  `sandbox_network`, the helper this OS needs and whether it is on `PATH`.
+  When a sandbox is on, the system prompt carries one line saying which mode
+  and whether the network is on.
+
+What the sandbox does not cover: reads (every file the user can read is still
+readable, including secrets and the transcript), process execution, signals,
+resource limits, and writes made on the command's behalf by another process
+(AppleEvents/XPC, a daemon, a second terminal). It also does not sandbox zaif
+itself. Treat it as a bound on the direct file writes and network access of
+the bash process tree, not as a full security sandbox against a malicious
+local user or a kernel bug; the OS account, a container or a VM remains the
+stronger boundary. `/tmp` and the outputs directory are shared, writable
+locations by design.
 
 ## What enters the prompt, and how far to trust it
 
@@ -77,7 +133,8 @@ fetched file, a README, an issue or a command output can tell it to do
 something else. The fixed prompt tells the model that its rules win over
 persona and project text; that is guidance the model may disregard. Likewise
 the transcript is memory, not evidence: everything it prints is untrusted
-text. The only boundary is the OS account (or the container or VM you chose).
+text. The only boundaries are the OS account (or the container or VM you chose)
+and, when enabled, the bash sandbox described above.
 
 All of this leaves the machine: the request body (system prompt, transcript,
 tool schema) is posted to the configured `api_base`. Point it at a host you
@@ -166,6 +223,8 @@ enforcement column names the function that reads the value.
 | `max_cost_usd` | `0` (no limit) | Checked at the top of the loop, before the next request, against the session total and only when the price is known: `src/agent.zig:runTask`; prices in `src/meter.zig:costFor`. `--max-cost` and `/budget` change it. An unknown model reports cost `n/a`, so the budget never fires. |
 | `bash_timeout_s` | `120` | Default per-command timeout. `runTask` passes it to `bash_tool.run`, whose watchdog SIGKILLs the child's process group. The tool call's own `timeout_s` (1..86400) overrides it for that call. |
 | `tool_output_max_chars` | `40000` | How much of the merged output goes back into the transcript: head and tail with a `...truncated...` note naming the full file (`src/bash_tool.zig:readBodyTrimmed`, `truncateMiddle`). The full output in `<session>/log/outputs/<N>.out` stays readable. |
+| `sandbox` | `off` | `off`, `read-only` or `workspace`: the OS file-write and network boundary around the bash child (`src/sandbox.zig`, wired in `src/bash_tool.zig:run`). See [The bash sandbox](#the-bash-sandbox). |
+| `sandbox_network` | `false` | Allow the sandboxed bash child to use the network at all; ignored when the sandbox is off. |
 | `repeat_guard` | `5` | Stops a task after the same tool call with the same output in a row (`src/agent.zig:runTask`; `stableOutput` ignores the elapsed-time suffix). 0 turns both the note and the stop off. |
 | `request_max_retries` | `4` | Retries for one request on 408/409/429/5xx and connection errors, sleeping 1 s, 2 s, 3 s... (`src/agent.zig:runTask`, `shouldRetryRequest`). A retry is not attempted once reply text has streamed. |
 | `queue_timeout_s` | `900` | How long the `queue` provider waits for `<id>.reply.json` before returning a connection error (`src/queue.zig:call`). |
@@ -198,7 +257,10 @@ process that runs the bash tool, and `config.json` is a file the agent can
 read and rewrite with bash. `max_cost_usd` is only as good as the price table:
 an unpriced model is never cut off. `bash_timeout_s` kills the process group it
 started, not anything that left it. `repeat_guard` stops an obvious loop, not a
-determined one. Use the OS account, a container or a VM for isolation.
+determined one. The `sandbox` mode is not one of these in-process guardrails:
+it is an OS-enforced bound on the bash child (see above), though it still is
+not a substitute for a container or a VM. Use the OS account, a container or a
+VM for isolation.
 
 ### What is not a security boundary
 
@@ -222,7 +284,8 @@ determined one. Use the OS account, a container or a VM for isolation.
   fact; it does not block or revert it, and a command can edit a file between
   two snapshots.
 
-The boundary is the OS account (a container or VM for untrusted work). See
+The boundary is the OS account (a container or VM for untrusted work), plus the
+optional bash sandbox for direct writes and network (above). See
 [docs/guide.md](guide.md#safety) for the short safety notes and
 [docs/web.md](web.md#security) for the gateway's own notes.
 
@@ -296,11 +359,16 @@ capability summary for session "dev"
   docs: docs/capabilities.md
 ```
 
+When a sandbox is on there is one more line after the tool line:
+`sandbox network: off; helper: sandbox-exec (found)`.
+
 `--json` has `schema: 1` and these keys:
 
 - `session`, `workdir`, `provider`, `model`;
-- `tool` (`"bash"`), `sandbox` (always `"none"`), `confirmation` (always
-  `"none"`), `authority` (`"invoking user"`);
+- `tool` (`"bash"`), `sandbox` (`"none"` for `off`, else `"read-only"` or
+  `"workspace"`), `sandbox_network` (bool), `sandbox_helper` (`"sandbox-exec"`
+  or `"bwrap"`), `sandbox_helper_found` (whether that helper is on `PATH`
+  right now), `confirmation` (always `"none"`), `authority` (`"invoking user"`);
 - `tool_profile` (as configured) and `tool_profile_resolved` (`off`, `minimal`
   or `full` for this model);
 - `limits`: `max_turns`, `max_cost_usd`, `bash_timeout_s`,
@@ -327,6 +395,7 @@ of an agent run are not applied. An invalid session name exits 2.
 | Topic | Where |
 | --- | --- |
 | the single tool, environment, limits, prompt assembly | `src/agent.zig`, `src/bash_tool.zig` |
+| the bash sandbox: mode parsing, seatbelt profile, bwrap argv, prompt line | `src/sandbox.zig` |
 | fixed prompt, project instructions, skills, notes | `src/prompt.zig`, `src/prompt.md` |
 | the command registry and its prompt note | `src/registry.zig` |
 | persona, facet, memory, transcript | `src/persona.zig`, `src/facet.zig`, `src/memory.zig`, `src/session.zig` |

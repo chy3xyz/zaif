@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const interrupt = @import("interrupt.zig");
+const sandbox = @import("sandbox.zig");
 const Io = std.Io;
 
 pub const RunResult = struct {
@@ -27,6 +28,12 @@ pub const Opts = struct {
     seq: u32 = 0,
     max_chars: usize = 40_000,
     environ: ?*const std.process.Environ.Map = null,
+    /// The OS sandbox mode from the config: "off", "read-only" or "workspace".
+    /// A configured sandbox always uses its helper; it never falls back to an
+    /// unsandboxed shell.
+    sandbox: []const u8 = "off",
+    /// Allow network access inside the sandbox (ignored when sandbox is off).
+    sandbox_network: bool = false,
 };
 
 fn truncateMiddle(alloc: std.mem.Allocator, text: []const u8, max_chars: usize, full_path: []const u8) ![]u8 {
@@ -151,6 +158,14 @@ fn ensureDirAll(path: []const u8) void {
     }
 }
 
+/// A path for a sandbox rule: resolved (both kernels match the real path) or,
+/// when resolution fails, the path as given (the spawn then reports why).
+fn canonicalPath(alloc: std.mem.Allocator, io: Io, path: []const u8) ![]const u8 {
+    return Io.Dir.cwd().realPathFileAlloc(io, path, alloc) catch |err| switch (err) {
+        else => try alloc.dupe(u8, path),
+    };
+}
+
 pub fn run(alloc: std.mem.Allocator, io: Io, opts: Opts) !RunResult {
     const t0 = nowMs();
     var killed_by_timeout = false;
@@ -166,6 +181,29 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Opts) !RunResult {
     // subprocess.STDOUT) and pre-seeded with the "$ command" header; the
     // child inherits the file offset, so its output starts right after it.
     ensureDirAll(outputs_dir);
+
+    const bash_path: []const u8 = (try resolveExecutable(alloc, io, "bash", opts.environ)) orelse "bash";
+    defer if (bash_path.ptr != "bash".ptr) alloc.free(bash_path);
+
+    // The optional OS sandbox wraps the shell; it never replaces it. A mode
+    // that cannot be enforced is an error, not a reason to run unsandboxed.
+    const sandbox_mode = sandbox.parseMode(opts.sandbox) orelse return error.InvalidSandboxMode;
+    var helper_path: ?[]u8 = null;
+    defer if (helper_path) |h| alloc.free(h);
+    var sandbox_arena = std.heap.ArenaAllocator.init(alloc);
+    defer sandbox_arena.deinit();
+    var argv: []const []const u8 = &.{ bash_path, "-lc", opts.command };
+    if (sandbox_mode != .off) {
+        helper_path = (try resolveExecutable(alloc, io, sandbox.helperName(), opts.environ)) orelse
+            return error.SandboxHelperMissing;
+        const sa = sandbox_arena.allocator();
+        argv = try sandbox.wrapArgv(sa, helper_path.?, bash_path, opts.command, sandbox_mode, opts.sandbox_network, .{
+            .workdir = try canonicalPath(sa, io, opts.workdir orelse "."),
+            .outputs = try canonicalPath(sa, io, outputs_dir),
+            .tmp = try canonicalPath(sa, io, "/tmp"),
+        });
+    }
+
     // Command output can contain secrets, so the log is owner-only too.
     const out_file = try dir.createFile(io, outfile_path, .{ .permissions = .fromMode(0o600) });
     {
@@ -175,10 +213,8 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Opts) !RunResult {
         out_file.writeStreamingAll(io, hw.buffered()) catch {};
     }
 
-    const bash_path: []const u8 = (try resolveExecutable(alloc, io, "bash", opts.environ)) orelse "bash";
-    defer if (bash_path.ptr != "bash".ptr) alloc.free(bash_path);
     var child = std.process.spawn(io, .{
-        .argv = &.{ bash_path, "-lc", opts.command },
+        .argv = argv,
         .environ_map = opts.environ,
         .stdin = .ignore,
         .stdout = .{ .file = out_file },

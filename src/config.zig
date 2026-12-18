@@ -37,6 +37,13 @@ pub const Config = struct {
     extra_headers: []const []const u8 = &.{},
     bash_timeout_s: u32 = 120,
     tool_output_max_chars: usize = 40_000,
+    /// OS sandbox around the bash tool: "off" (the default, unchanged
+    /// behaviour), "read-only" (no file writes) or "workspace" (writes only
+    /// to the workdir, /tmp and the session's outputs dir); network is off
+    /// unless sandbox_network is set. See docs/capabilities.md.
+    sandbox: []const u8 = "off",
+    /// Allow network access inside the sandbox (ignored when sandbox is off).
+    sandbox_network: bool = false,
     max_turns: u32 = 1000,
     /// Stop before the next request once the session has spent this many USD
     /// (0 = no limit). An unpriced model reports cost_known = false and does
@@ -297,6 +304,12 @@ pub fn loadConfigOver(alloc: std.mem.Allocator, path: []const u8, io: Io, base: 
         !std.mem.eql(u8, cfg.tool_profile, "full"))
     {
         std.debug.print("zaif: unknown tool_profile \"{s}\" in {s}; using auto\n", .{ cfg.tool_profile, path });
+    }
+    if (!std.mem.eql(u8, cfg.sandbox, "off") and
+        !std.mem.eql(u8, cfg.sandbox, "read-only") and
+        !std.mem.eql(u8, cfg.sandbox, "workspace"))
+    {
+        std.debug.print("zaif: unknown sandbox \"{s}\" in {s}; bash commands will be refused until it is fixed\n", .{ cfg.sandbox, path });
     }
     return cfg;
 }
@@ -562,4 +575,29 @@ test "provider options parse, are validated and round-trip" {
     try std.testing.expect(defaults_doc.object.get("temperature").? == .null);
     try std.testing.expect(defaults_doc.object.get("max_tokens").? == .null);
     try std.testing.expect(defaults_doc.object.get("workdir").? == .null);
+}
+
+test "sandbox config defaults off and round-trips through the serialiser" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const defaults: Config = .{};
+    try std.testing.expectEqualStrings("off", defaults.sandbox);
+    try std.testing.expect(!defaults.sandbox_network);
+
+    const raw = "{\"sandbox\":\"workspace\",\"sandbox_network\":true}";
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    var cfg: Config = .{};
+    try applyConfigObject(a, parsed.object, &cfg);
+    try std.testing.expectEqualStrings("workspace", cfg.sandbox);
+    try std.testing.expect(cfg.sandbox_network);
+
+    const text = try toJson(a, cfg);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"sandbox\": \"workspace\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"sandbox_network\": true") != null);
+    const back_doc = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+    var back: Config = .{};
+    try applyConfigObject(a, back_doc.object, &back);
+    try std.testing.expectEqualStrings("workspace", back.sandbox);
+    try std.testing.expect(back.sandbox_network);
 }

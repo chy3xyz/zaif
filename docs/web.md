@@ -103,9 +103,11 @@ These notes are part of the wider [capability model](capabilities.md).
   the page URL. Binding anything but loopback prints a warning; put HTTPS/WSS
   in front of it before exposing it (see below).
 
-zaif runs commands as your user with no sandbox. A browser terminal is the
-same authority with a different keyboard: only enable channels you would
-hand your shell to, and prefer read-only tokens for a screen you only watch.
+By default zaif runs commands as your user with no sandbox (the optional
+`sandbox` config bounds direct writes and network of the bash child only). A
+browser terminal is the same authority with a different keyboard: only enable
+channels you would hand your shell to, and prefer read-only tokens for a screen
+you only watch.
 
 ## Files
 

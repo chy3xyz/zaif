@@ -647,8 +647,10 @@ fn printHelp() void {
         \\state/meta.json are format version 1 (docs/session-format.md); the run's
         \\result is log/result.md. Files are created owner-only (0600).
         \\
-        \\The agent runs commands as your user with no sandbox. Read the README
-        \\before pointing it at anything you would not run yourself.
+        \\By default the agent runs commands as your user with no sandbox. Set
+        \\"sandbox" in config.json (read-only or workspace) to bound its file
+        \\writes and network. Read the README before pointing it at anything you
+        \\would not run yourself.
         \\
     , .{version});
 }

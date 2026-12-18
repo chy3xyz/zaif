@@ -384,7 +384,7 @@ pub fn resolveProfile(cfg: Config) ToolProfile {
     return .minimal;
 }
 
-pub fn renderPrompt(alloc: std.mem.Allocator, transcript_path: []const u8, workdir: []const u8, tools_note: []const u8) ![]const u8 {
+pub fn renderPrompt(alloc: std.mem.Allocator, transcript_path: []const u8, workdir: []const u8, tools_note: []const u8, sandbox_note: []const u8) ![]const u8 {
     var aw: std.Io.Writer.Allocating = .init(alloc);
     errdefer aw.deinit();
     const w = &aw.writer;
@@ -400,6 +400,9 @@ pub fn renderPrompt(alloc: std.mem.Allocator, transcript_path: []const u8, workd
         } else if (std.mem.startsWith(u8, src[i..], "{tools_note}")) {
             try w.writeAll(tools_note);
             i += "{tools_note}".len;
+        } else if (std.mem.startsWith(u8, src[i..], "{sandbox_note}")) {
+            try w.writeAll(sandbox_note);
+            i += "{sandbox_note}".len;
         } else if (std.mem.startsWith(u8, src[i..], "{image_part}")) {
             try w.writeAll("an input_image part (a JSON object added to your transcript)");
             i += "{image_part}".len;

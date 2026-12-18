@@ -10,6 +10,8 @@ const config = @import("config.zig");
 const prompt_text = @import("prompt.zig");
 const session_mod = @import("session.zig");
 const attach = @import("attach.zig");
+const bash_tool = @import("bash_tool.zig");
+const sandbox = @import("sandbox.zig");
 const web_paths = @import("web/paths.zig");
 const web_store = @import("web/store.zig");
 
@@ -37,6 +39,11 @@ pub const Summary = struct {
     model: []const u8,
     tool: []const u8 = "bash",
     sandbox: []const u8 = "none",
+    sandbox_network: bool = false,
+    /// The helper this OS needs for an enabled sandbox, and whether it is on
+    /// PATH right now (an enabled sandbox without it refuses every bash call).
+    sandbox_helper: []const u8 = "",
+    sandbox_helper_found: bool = false,
     confirmation: []const u8 = "none",
     authority: []const u8 = "invoking user",
     tool_profile: []const u8,
@@ -137,12 +144,17 @@ pub fn build(
 
     const socket = try attach.socketPath(alloc, paths.base, paths.dir);
     const socket_present = if (Io.Dir.cwd().access(io, socket, .{})) |_| true else |_| false;
+    const helper_path = bash_tool.resolveExecutable(alloc, io, sandbox.helperName(), null) catch null;
 
     return .{
         .session = try alloc.dupe(u8, session_name),
         .workdir = workdir,
         .provider = cfg.provider,
         .model = cfg.model,
+        .sandbox = sandbox.summaryName(cfg.sandbox),
+        .sandbox_network = cfg.sandbox_network,
+        .sandbox_helper = sandbox.helperName(),
+        .sandbox_helper_found = helper_path != null,
         .tool_profile = cfg.tool_profile,
         .resolved_profile = profileName(prompt_text.resolveProfile(cfg)),
         .limits = .{
@@ -184,6 +196,9 @@ pub fn writeJson(alloc: std.mem.Allocator, s: Summary, w: *std.Io.Writer) !void 
     try om.put(alloc, "model", .{ .string = s.model });
     try om.put(alloc, "tool", .{ .string = s.tool });
     try om.put(alloc, "sandbox", .{ .string = s.sandbox });
+    try om.put(alloc, "sandbox_network", .{ .bool = s.sandbox_network });
+    try om.put(alloc, "sandbox_helper", .{ .string = s.sandbox_helper });
+    try om.put(alloc, "sandbox_helper_found", .{ .bool = s.sandbox_helper_found });
     try om.put(alloc, "confirmation", .{ .string = s.confirmation });
     try om.put(alloc, "authority", .{ .string = s.authority });
     try om.put(alloc, "tool_profile", .{ .string = s.tool_profile });
@@ -241,6 +256,13 @@ pub fn writeText(s: Summary, w: *std.Io.Writer) !void {
     try w.print("  workdir: {s}\n", .{s.workdir});
     try w.print("  model: {s} (provider {s})\n", .{ s.model, s.provider });
     try w.print("  tool: {s} (bash -lc); sandbox: {s}; confirmation: {s}; authority: {s}\n", .{ s.tool, s.sandbox, s.confirmation, s.authority });
+    if (!std.mem.eql(u8, s.sandbox, "none")) {
+        try w.print("  sandbox network: {s}; helper: {s} ({s})\n", .{
+            if (s.sandbox_network) "on" else "off",
+            s.sandbox_helper,
+            if (s.sandbox_helper_found) "found" else "not found",
+        });
+    }
     try w.print("  tool profile: {s} -> {s}\n", .{ s.tool_profile, s.resolved_profile });
     try w.print("  limits: max_turns {d}, max_cost_usd ${d:.2}", .{ s.limits.max_turns, s.limits.max_cost_usd });
     if (!(s.limits.max_cost_usd > 0)) try w.writeAll(" (no limit)");
@@ -393,6 +415,41 @@ test "stripped environment names are secret-looking and respect bash_env_allow" 
     try std.testing.expectEqualStrings("aws_secret_access_key", stripped[2]);
     try std.testing.expect(config.isSecretEnvName("lowercase_password"));
     try std.testing.expect(!config.isSecretEnvName("PATH"));
+}
+
+test "the capability summary reports the configured sandbox, network and helper" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+
+    _ = TestEnv.setenv("ZAIF_AI_DIR", "/nonexistent/zaif-capabilities-test-ai", 1);
+    defer _ = TestEnv.unsetenv("ZAIF_AI_DIR");
+    _ = TestEnv.setenv("ZAIF_CACHE_DIR", "/nonexistent/zaif-capabilities-test-cache", 1);
+    defer _ = TestEnv.unsetenv("ZAIF_CACHE_DIR");
+
+    const s = try build(a, io, "cap-sandbox", .{
+        .workdir = "/tmp/zaif-capabilities-work",
+        .sandbox = "workspace",
+        .sandbox_network = true,
+    });
+    try std.testing.expectEqualStrings("workspace", s.sandbox);
+    try std.testing.expect(s.sandbox_network);
+    try std.testing.expectEqualStrings(sandbox.helperName(), s.sandbox_helper);
+    const helper_path = bash_tool.resolveExecutable(a, io, sandbox.helperName(), null) catch null;
+    try std.testing.expectEqual(helper_path != null, s.sandbox_helper_found);
+
+    var aw: std.Io.Writer.Allocating = .init(a);
+    try writeJson(a, s, &aw.writer);
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, aw.written(), .{});
+    try std.testing.expectEqualStrings("workspace", doc.object.get("sandbox").?.string);
+    try std.testing.expect(doc.object.get("sandbox_network").?.bool);
+    try std.testing.expectEqualStrings(sandbox.helperName(), doc.object.get("sandbox_helper").?.string);
+
+    var tw: std.Io.Writer.Allocating = .init(a);
+    try writeText(s, &tw.writer);
+    try std.testing.expect(std.mem.indexOf(u8, tw.written(), "sandbox: workspace") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tw.written(), "sandbox network: on") != null);
 }
 
 test "the summary reports a web channel, read-only and an attach socket without the token" {

@@ -40,9 +40,9 @@ the agent may do.
 | Pillar | Now | Next |
 | --- | --- | --- |
 | Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal, pane titles in zeg and tmux, a phone key bar in `zaif web` | more host integrations, richer mobile editing |
-| FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images, `temperature`/`max_tokens`/`extra_headers`, usage hints and project commands in the prompt | more provider types, richer priming |
+| FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images, optional OS bash sandbox (`sandbox: workspace` / `read-only`), `temperature`/`max_tokens`/`extra_headers`, usage hints and project commands in the prompt | more provider types, richer priming |
 | Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md`, `zaif recall` search over memory, notes, transcript and life log, `instruction`, `zaif export` / `zaif import` session archives | richer recall |
-| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry, instruction guard | a sandbox boundary beyond detection |
+| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry, instruction guard | finer-grained allowed paths inside the sandbox |
 
 ## Install
 
@@ -129,7 +129,7 @@ zaif --stats                             # spend across sessions
 | `zaif commands [--json]` | The command registry: commands that paid off before, with ok/use counts |
 | `zaif guard [--json] [--session NAME]` | The instruction guard: the files that shape the prompt, and what changed last run |
 | `zaif attach --session NAME` | Attach another terminal to a running REPL (same output and input) |
-| `zaif capabilities [--session NAME] [--json]` | The effective capability summary of a session: workdir, limits, env filter, web channel, attach socket (sandbox: none) |
+| `zaif capabilities [--session NAME] [--json]` | The effective capability summary of a session: workdir, limits, env filter, sandbox mode and helper, web channel, attach socket |
 | `zaif migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (version 1), with backups |
 | `zaif export [--session NAME] [--all] [-o FILE] [--json]` | Write a session (or all sessions) to a tar.gz archive |
 | `zaif import FILE [--session NAME] [--force] [--json]` | Restore a session archive into the AI directory |
@@ -364,6 +364,8 @@ A session's `config.json` (all keys optional):
   "extra_headers": [],
   "workdir": null,
   "bash_timeout_s": 120,
+  "sandbox": "off",
+  "sandbox_network": false,
   "max_turns": 1000,
   "max_cost_usd": 0,
   "project_file": "AGENTS.md",
@@ -398,6 +400,15 @@ the provider's own default applies (the Anthropic client keeps its 16000).
 custom auth; a configured header of the same name replaces the default, so a
 custom `Authorization` or `x-api-key` is not sent twice. The defaults are
 `temperature: null`, `max_tokens: null` and `extra_headers: []`.
+
+`sandbox` is `off` by default. `workspace` limits file writes to the workdir,
+`/tmp` and `<session>/log/outputs`; `read-only` denies writes; both deny the
+network unless `sandbox_network` is true. macOS uses `sandbox-exec`, Linux
+`bwrap`; a missing helper makes the bash call fail instead of running
+unsandboxed. The boundary covers the bash child's direct writes and network
+only — reads, process execution and other processes acting for the command are
+outside it. [docs/capabilities.md](docs/capabilities.md#the-bash-sandbox) has
+the exact model.
 
 - **`provider: "queue"`** turns every model call into a file in a directory:
   `api_base` holds `<id>.request.json` (the transcript, system prompt and bash
@@ -454,15 +465,23 @@ zeg-agent session directory to keep working with those sessions.
 
 ## Safety
 
-zaif runs commands as your user with no sandbox and no confirmation prompt.
+By default zaif runs commands as your user with no sandbox and no confirmation
+prompt. `sandbox: "workspace"` (writes limited to the workdir, `/tmp` and the
+session's outputs dir) or `"read-only"` (no writes), with the network denied
+unless `sandbox_network` is true, adds an OS boundary around the bash child:
+`sandbox-exec` on macOS, `bwrap` on Linux; a missing helper fails the bash call
+instead of running unsandboxed. It limits direct writes and network only;
+reads, process execution and other processes acting for the command are
+outside it.
 `AGENTS.md`, the persona file and `instruction` reach the system prompt; the
 transcript stores command output, including anything secret a command printed.
 The authoritative account — what the one bash tool can reach, what enters the
 prompt and how far to trust it, the web gateway and the attach socket, and
 every limit with where it is enforced — is
 [docs/capabilities.md](docs/capabilities.md). `zaif capabilities [--session
-NAME] [--json]` prints a session's effective summary, including `sandbox:
-none`. The instruction guard reports on stderr when a run changes an
+NAME] [--json]` prints a session's effective summary, including the sandbox
+mode, its network setting and whether the helper is on `PATH`. The instruction
+guard reports on stderr when a run changes an
 instruction source (persona, `AGENTS.md`, skills, memory, config); it detects
 after the fact and does not block. Read [docs/guide.md](docs/guide.md) before
 pointing it at code you do not trust, and use a container or a separate
@@ -474,7 +493,9 @@ account for untrusted work.
   sessions, SSE, providers).
 - `make smoke`: `tools/ai-smoke/run.py` drives the real binary against a
   scripted fake provider: tool round-trips, transcript, result.md, images,
-  Anthropic wire shape, budgets, locks, compaction, permissions, `zaif recall`,
+  Anthropic wire shape, budgets, locks, compaction, permissions, the bash
+  sandbox (workspace and read-only writes, network off/on, the prompt line,
+  capabilities, a missing helper), `zaif recall`,
   provider options (`temperature`, `max_tokens`, `extra_headers` on both
   providers) and tool priming (usage hints, Makefile targets and package.json
   scripts).
