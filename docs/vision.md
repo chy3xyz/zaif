@@ -103,6 +103,9 @@ The agent should be able to grow its own command surface:
   capabilities` reports it. It covers direct file writes and network of the
   bash child tree only; reads, process execution and the zaif process itself
   are outside it,
+- now: an MCP bridge: stdio Model Context Protocol servers in `mcp_servers`
+  are named in the prompt and called through `zaif mcp list` / `zaif mcp call`
+  over the one bash tool (initialize, tools/list, tools/call, with timeouts),
 - next: finer-grained allowed paths and a separate account recipe, so
   self-extension does not become self-modification of the agent's own trust
   model.

@@ -50,6 +50,7 @@ Two layers, both run against the real `zaif` binary:
 | provider-options | `temperature`, `max_tokens` and `extra_headers` reach the OpenAI chat and Anthropic Messages bodies; unset fields are omitted and Anthropic keeps its 16000 default |
 | tool-priming | one-line usage hints for installed built-ins and Makefile targets / package.json scripts reach the prompt, are identical across a run, and `tool_profile: off` hides them |
 | hooks | `pre_bash` blocks a command with its output as the tool result; `post_bash` appends output and sees `ZAIF_EXIT`/`ZAIF_ELAPSED_MS`; hook env vars do not leak into bash; a hanging hook is killed at `timeout_s` |
+| mcp | a tiny stdio MCP server (`fake_mcp.py`): `zaif mcp list [--json]` shows servers -> tools with inputSchema, `zaif mcp call` prints text and exits 1 on isError, env entries reach the server, the prompt note names the tools, and a silent server times out instead of hanging |
 | host | tmux `select-pane` and zeg `rename-pane` get the pane id and the meter title; `ZAIF_PANE_ID` wins over tmux |
 
 Requirements: `python3`, and a built binary at `zig-out/bin/zaif`

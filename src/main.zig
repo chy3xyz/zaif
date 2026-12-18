@@ -18,6 +18,7 @@ const capabilities = @import("capabilities.zig");
 const guard = @import("guard.zig");
 const migrate = @import("migrate.zig");
 const export_mod = @import("export.zig");
+const mcp = @import("mcp.zig");
 
 const version = std.mem.trim(u8, @embedFile("VERSION"), " \r\n");
 
@@ -48,6 +49,11 @@ const Args = struct {
     attach: bool = false,
     capabilities: bool = false,
     guard: bool = false,
+    mcp: bool = false,
+    mcp_action: ?[]const u8 = null,
+    mcp_server: ?[]const u8 = null,
+    mcp_tool: ?[]const u8 = null,
+    mcp_args: ?[]const u8 = null,
     migrate: bool = false,
     migrate_dry_run: bool = false,
     migrate_check: bool = false,
@@ -176,6 +182,24 @@ pub fn parseArgs(
             args.capabilities = true;
         } else if (std.mem.eql(u8, arg, "guard")) {
             args.guard = true;
+        } else if (std.mem.eql(u8, arg, "mcp")) {
+            args.mcp = true;
+        } else if (args.mcp and args.mcp_action == null and
+            (std.mem.eql(u8, arg, "list") or std.mem.eql(u8, arg, "call")))
+        {
+            args.mcp_action = arg;
+        } else if (args.mcp and args.mcp_action != null and
+            std.mem.eql(u8, args.mcp_action.?, "call") and args.mcp_server == null and
+            arg.len > 0 and arg[0] != '-')
+        {
+            args.mcp_server = arg;
+        } else if (args.mcp and args.mcp_action != null and
+            std.mem.eql(u8, args.mcp_action.?, "call") and args.mcp_server != null and
+            args.mcp_tool == null and arg.len > 0 and arg[0] != '-')
+        {
+            args.mcp_tool = arg;
+        } else if (std.mem.eql(u8, arg, "--args")) {
+            args.mcp_args = try optionValue(argv, &i, "--args", failure);
         } else if (std.mem.eql(u8, arg, "migrate")) {
             args.migrate = true;
         } else if (std.mem.eql(u8, arg, "export")) {
@@ -323,6 +347,21 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             std.process.exit(1);
         };
         return;
+    }
+
+    if (args.mcp) {
+        const code = mcp.run(alloc, io, .{
+            .action = args.mcp_action,
+            .server = args.mcp_server,
+            .tool = args.mcp_tool,
+            .args_json = args.mcp_args,
+            .session = args.session,
+            .json = args.json,
+        }) catch |err| {
+            std.debug.print("zaif mcp: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        std.process.exit(code);
     }
 
     if (args.persona) {
@@ -583,6 +622,10 @@ fn printHelp() void {
         \\                               the effective capability summary of a session
         \\  zaif guard [--session NAME] [--json]
         \\                               the instruction guard: protected files and what changed last run
+        \\  zaif mcp list [--json] [--session NAME]
+        \\                               the configured MCP servers and the tools they list
+        \\  zaif mcp call SERVER TOOL [--args JSON]
+        \\                               call one MCP tool; prints its text, exits 1 on isError
         \\
         \\ATTACH (zaif attach):
         \\      --session NAME     session of the running REPL (default: default)
@@ -615,6 +658,12 @@ fn printHelp() void {
         \\      --max-connections N  cap simultaneously open browsers (0 = no cap)
         \\      --terminal-cmd CMD  command run in the browser terminal
         \\                          (default: zaif --session NAME; split on spaces)
+        \\MCP (zaif mcp):
+        \\      list               servers -> tools from their tools/list (no model call)
+        \\      call SERVER TOOL   tools/call; the text content goes to stdout
+        \\      --args JSON        arguments object for tools/call (default: {{}})
+        \\      --json             with list: servers, tools, descriptions, inputSchema
+        \\      --session NAME     whose config.json mcp_servers to read (default: default)
         \\RECALL (zaif recall):
         \\      QUERY              words that must all occur on one line (case-insensitive)
         \\      --limit N          hits to print (default 10, 0 = up to 100)
@@ -1029,4 +1078,26 @@ test "zaif main parses recall terms, limit and session" {
     defer word.recall_terms.deinit(alloc);
     try std.testing.expect(word.recall and !word.log);
     try std.testing.expectEqualStrings("log", word.recall_terms.items[0]);
+}
+
+test "zaif main parses the mcp list and call commands" {
+    const alloc = std.testing.allocator;
+    var failure: ParseFailure = .{};
+
+    var list = try parseArgs(alloc, &.{ "mcp", "list", "--json", "--session", "dev" }, &failure);
+    defer list.images.deinit(alloc);
+    try std.testing.expect(list.mcp);
+    try std.testing.expectEqualStrings("list", list.mcp_action.?);
+    try std.testing.expect(list.json);
+    try std.testing.expectEqualStrings("dev", list.session);
+    try std.testing.expect(list.mcp_server == null);
+
+    var call = try parseArgs(alloc, &.{ "mcp", "call", "fs", "read_file", "--args", "{\"path\":\"/tmp\"}", "--session", "dev" }, &failure);
+    defer call.images.deinit(alloc);
+    try std.testing.expect(call.mcp);
+    try std.testing.expectEqualStrings("call", call.mcp_action.?);
+    try std.testing.expectEqualStrings("fs", call.mcp_server.?);
+    try std.testing.expectEqualStrings("read_file", call.mcp_tool.?);
+    try std.testing.expectEqualStrings("{\"path\":\"/tmp\"}", call.mcp_args.?);
+    try std.testing.expect(call.prompt == null);
 }

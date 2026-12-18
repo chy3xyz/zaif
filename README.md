@@ -28,8 +28,10 @@ use it.
   `PATH`; autocli adapters and zcli projects reach the prompt when their
   tools are installed; the `zedit` prototype shows a small command the agent
   can keep using; a command registry remembers which commands paid off and
-  names them in the next prompt; the roadmap is an agent that grows its own
-  command surface instead of waiting for a release.
+  names them in the next prompt; stdio MCP servers go in `mcp_servers` and are
+  called through `zaif mcp list` / `zaif mcp call`, still with one bash tool;
+  the roadmap is an agent that grows its own command surface instead of
+  waiting for a release.
 
 ## Status
 
@@ -44,7 +46,7 @@ the agent may do.
 | Terminal | one static binary, REPL + one-shot, SSH-friendly, attach from a second terminal, pane titles in zeg and tmux, a phone key bar in `zaif web` | more host integrations, richer mobile editing |
 | FreeHand loop | bash tool, transcript, streaming, meter, budgets, compaction, loop guard, images, optional OS bash sandbox (`sandbox: workspace` / `read-only`), `temperature`/`max_tokens`/`extra_headers`, usage hints and project commands in the prompt, hooks around the bash tool | more provider types, richer priming |
 | Persona memory | transcript + `meta.json` + `result.md` + `AGENTS.md` + per-session `persona.md`, named facets on one shared memory store, `--facet NAME` per run and REPL `/facet`, `memory/index.md`, `zaif recall` search over memory, notes, transcript and life log, `instruction`, `zaif export` / `zaif import` session archives | richer recall |
-| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, command registry, instruction guard | finer-grained allowed paths inside the sandbox |
+| Self-extending CLI | `extra_tools`, `tool_profile`, `zedit` prototype, autocli adapters, zcli bridge, stdio MCP bridge, command registry, instruction guard | finer-grained allowed paths inside the sandbox |
 
 ## Install
 
@@ -144,6 +146,8 @@ zaif --stats                             # spend across sessions
 | `zaif log [--json] [--limit N] [--session NAME]` | The life log: one line per finished task |
 | `zaif commands [--json]` | The command registry: commands that paid off before, with ok/use counts |
 | `zaif guard [--json] [--session NAME]` | The instruction guard: the files that shape the prompt, and what changed last run |
+| `zaif mcp list [--json] [--session NAME]` | The configured MCP servers and the tools they list |
+| `zaif mcp call SERVER TOOL [--args JSON]` | Call one MCP tool: prints its text, exit 1 on `isError` |
 | `zaif attach --session NAME` | Attach another terminal to a running REPL (same output and input) |
 | `zaif capabilities [--session NAME] [--json]` | The effective capability summary of a session: workdir, limits, env filter, sandbox mode and helper, web channel, attach socket |
 | `zaif migrate [--session NAME] [--dry-run] [--check]` | Upgrade session files to the current format (version 1), with backups |
@@ -327,6 +331,34 @@ Current mechanics:
   its guide. `zcli init NAME --defaults`, `zcli dev` and `zcli release`
   cover scaffolding, rebuilds and shipping. zcli is a separate MIT project;
   zaif does not bundle it.
+- **MCP bridge.** `mcp_servers` is a JSON array of stdio Model Context
+  Protocol servers:
+
+  ```json
+  [{"name":"fs","command":"npx","args":["@modelcontextprotocol/server-filesystem","/tmp"],"env":["KEY=value"]}]
+  ```
+
+  Each server has a `name`, a `command`, optional `args`, and optional `env`
+  entries (`KEY=value`). When the list is not empty the prompt gets one
+  bounded note naming each server and its tool names (at most 8 servers, 12
+  tools each, 1200 chars), and the model calls a tool through the same bash
+  tool: `zaif mcp call SERVER TOOL --args '{"path":"..."}'`. That does the
+  `initialize` -> `notifications/initialized` -> `tools/call` JSON-RPC 2.0
+  exchange over the server's stdin/stdout and prints the text content; exit
+  1 when the result has `isError`. `zaif mcp list [--json] [--session NAME]`
+  runs `tools/list` the same way: text shows servers -> tools, and `--json`
+  adds each tool's description and `inputSchema` (a failed server is
+  `{"name":"fs","error":"..."}` and the exit code is 1). The server is
+  spawned for the command and killed after it. Every request is bounded by
+  `mcp_timeout_s` (default 30), so a silent server cannot hang a run; a
+  server message over 4 MiB is refused and `tools/list` is capped at 512
+  tools. The server inherits
+  zaif's environment with the bash filter (secret-looking names are dropped
+  unless `bash_env_allow` lists them) and its configured `env` entries are
+  added on top. Server names, tool names and descriptions are untrusted text
+  in the prompt, and an MCP call has the same authority as any other command
+  bash runs. The model still has exactly one tool: bash.
+
 - **A command registry.** After each bash tool call zaif counts the command
   words that succeeded in `<AI root>/command-registry.json`, shared by every
   session: `uses` counts the calls that mentioned a command and `ok` how many
@@ -434,7 +466,9 @@ A session's `config.json` (all keys optional):
   "skills_dir": null,
   "project_skills_dir": null,
   "prices_usd_per_mtok": null,
-  "instruction": ""
+  "instruction": "",
+  "mcp_servers": [],
+  "mcp_timeout_s": 30
 }
 `@
 
@@ -546,8 +580,9 @@ account for untrusted work.
   sandbox (workspace and read-only writes, network off/on, the prompt line,
   capabilities, a missing helper), `zaif recall`,
   provider options (`temperature`, `max_tokens`, `extra_headers` on both
-  providers) and tool priming (usage hints, Makefile targets and package.json
-  scripts).
+  providers), tool priming (usage hints, Makefile targets and package.json
+  scripts) and the MCP bridge (a fake stdio server, list/call, the prompt
+  note, a silent-server timeout).
 - `make scenarios`: `tools/scenarios/run.py` tells short stories across the
   1.0 features: a first day, two facets over one memory store, migrating an
   old session, attaching a second terminal, `zaif capabilities` and the
