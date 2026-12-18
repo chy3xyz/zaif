@@ -6,7 +6,7 @@ const Io = std.Io;
 const config = @import("config.zig");
 const Config = config.Config;
 const provider = @import("provider.zig");
-const bash_tool = @import("bash_tool.zig");
+const util = @import("util.zig");
 const zcli = @import("zcli.zig");
 
 pub const system_prompt_md = @embedFile("prompt.md");
@@ -15,7 +15,7 @@ pub const system_prompt_md = @embedFile("prompt.md");
 const ADVERTISED_TOOLS = [_][]const u8{ "rg", "fd", "jq", "git", "python3", "curl" };
 
 fn toolOnPath(alloc: std.mem.Allocator, io: Io, name: []const u8) bool {
-    const found = bash_tool.resolveExecutable(alloc, io, name, null) catch return false;
+    const found = util.resolveExecutable(alloc, io, name, null) catch return false;
     if (found) |path| {
         alloc.free(path);
         return true;
@@ -423,14 +423,6 @@ pub const ProjectNote = struct {
     text: []const u8,
 };
 
-fn absoluteDir(alloc: std.mem.Allocator, io: Io, dir: []const u8) ![]const u8 {
-    if (std.fs.path.isAbsolute(dir)) return try alloc.dupe(u8, dir);
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const n = Io.Dir.cwd().realPath(io, &buf) catch return try alloc.dupe(u8, dir);
-    if (dir.len == 0 or std.mem.eql(u8, dir, ".")) return try alloc.dupe(u8, buf[0..n]);
-    return try std.fmt.allocPrint(alloc, "{s}/{s}", .{ buf[0..n], dir });
-}
-
 /// Keep the head of a long instruction file and say where the rest is: a silent
 /// cut leaves the model following half a rule.
 pub fn clipProjectText(alloc: std.mem.Allocator, text: []const u8, max_chars: usize) ![]const u8 {
@@ -445,7 +437,7 @@ pub fn clipProjectText(alloc: std.mem.Allocator, text: []const u8, max_chars: us
 /// about some other project.
 pub fn loadProjectInstructions(alloc: std.mem.Allocator, io: Io, workdir: []const u8, file_name: []const u8, max_chars: usize) !?ProjectNote {
     if (file_name.len == 0) return null;
-    var dir = try absoluteDir(alloc, io, workdir);
+    var dir = try util.absoluteDir(alloc, io, workdir);
     var depth: u8 = 0;
     while (depth < 8) : (depth += 1) {
         const candidate = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, file_name });

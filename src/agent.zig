@@ -47,6 +47,7 @@ pub const run = runner.run;
 // when a test block reaches it, so the modules below are named here: without
 // this, prompt/session/interrupt tests never ran in CI.
 test {
+    _ = @import("util.zig");
     _ = @import("agent/ctx.zig");
     _ = @import("agent/util.zig");
     _ = @import("agent/env.zig");

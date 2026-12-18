@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const util = @import("util.zig");
 const config = @import("config.zig");
 const session = @import("session.zig");
 
@@ -99,18 +100,6 @@ pub const SessionReport = struct {
     files: []const FileReport = &.{},
     busy: bool = false,
 };
-
-fn sha256Hex(alloc: std.mem.Allocator, bytes: []const u8) ![]const u8 {
-    var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-    return try alloc.dupe(u8, &std.fmt.bytesToHex(digest, .lower));
-}
-
-fn nowMs() i64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts);
-    return @as(i64, @intCast(ts.sec)) * 1000 + @divFloor(@as(i64, @intCast(ts.nsec)), std.time.ns_per_ms);
-}
 
 fn writeAtomic(alloc: std.mem.Allocator, io: Io, path: []const u8, text: []const u8) !void {
     const tmp = try std.fmt.allocPrint(alloc, "{s}.migrate.tmp", .{path});
@@ -217,7 +206,7 @@ pub fn migratePaths(alloc: std.mem.Allocator, io: Io, paths: session.Paths, dry_
     if (tr_changed) {
         if (meta_raw) |raw| {
             const text = meta_final orelse raw;
-            const sha = try sha256Hex(alloc, tr_up.?.text.?);
+            const sha = try util.sha256Hex(alloc, tr_up.?.text.?);
             if (try setTranscriptSha(alloc, text, sha)) |with_sha| {
                 meta_final = with_sha;
                 meta_sha_updated = true;
@@ -225,7 +214,7 @@ pub fn migratePaths(alloc: std.mem.Allocator, io: Io, paths: session.Paths, dry_
         }
     }
 
-    const stamp = nowMs();
+    const stamp = util.nowMs();
     var tr_backup: ?[]const u8 = null;
     var meta_backup: ?[]const u8 = null;
     if (tr_changed) {
@@ -304,18 +293,6 @@ fn describeIssues(alloc: std.mem.Allocator, files: []const FileReport) ![]const 
     return try aw.toOwnedSlice();
 }
 
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
-}
-
 /// `zaif migrate [--session NAME] [--dry-run] [--check]`. Returns the process
 /// exit code: 0 success, 1 a session could not be migrated (or --check found
 /// one that needs it), 2 a bad session name.
@@ -338,7 +315,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
         }
     }
     if (names.items.len == 0) {
-        stdoutWrite("no sessions to migrate\n");
+        util.stdoutWrite("no sessions to migrate\n");
         return 0;
     }
 
@@ -375,7 +352,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
             continue;
         };
         if (rep.busy) {
-            stdoutWrite(namesPrint(a, "{s}: skipped: the session is busy (another agent holds the lock)\n", .{name}) catch "");
+            util.stdoutWrite(namesPrint(a, "{s}: skipped: the session is busy (another agent holds the lock)\n", .{name}) catch "");
             failed = true;
             continue;
         }
@@ -385,7 +362,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
         }
         if (has_issue) {
             const issues = try describeIssues(a, rep.files);
-            stdoutWrite(namesPrint(a, "{s}: cannot migrate: {s}\n", .{ name, issues }) catch "");
+            util.stdoutWrite(namesPrint(a, "{s}: cannot migrate: {s}\n", .{ name, issues }) catch "");
             failed = true;
             continue;
         }
@@ -394,42 +371,42 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
             if (f.state == .migrated or f.state == .would_migrate) n += 1;
         }
         if (n == 0) {
-            stdoutWrite(namesPrint(a, "{s}: up to date (format {d})\n", .{ name, session.format_version }) catch "");
+            util.stdoutWrite(namesPrint(a, "{s}: up to date (format {d})\n", .{ name, session.format_version }) catch "");
             continue;
         }
         changed_files += n;
         changed_sessions += 1;
         const changes = try describeChanges(a, rep.files);
         if (opts.check_only) {
-            stdoutWrite(namesPrint(a, "{s}: needs migration: {s}\n", .{ name, changes }) catch "");
+            util.stdoutWrite(namesPrint(a, "{s}: needs migration: {s}\n", .{ name, changes }) catch "");
         } else if (opts.dry_run) {
-            stdoutWrite(namesPrint(a, "{s}: would migrate {s} (dry run: nothing was written)\n", .{ name, changes }) catch "");
+            util.stdoutWrite(namesPrint(a, "{s}: would migrate {s} (dry run: nothing was written)\n", .{ name, changes }) catch "");
         } else {
-            stdoutWrite(namesPrint(a, "{s}: migrated {s}\n", .{ name, changes }) catch "");
+            util.stdoutWrite(namesPrint(a, "{s}: migrated {s}\n", .{ name, changes }) catch "");
         }
     }
 
     if (failed) return 1;
     if (opts.check_only) {
         if (changed_sessions > 0) {
-            stdoutWrite(namesPrint(a, "{d} session(s) need migration; run: zaif migrate\n", .{changed_sessions}) catch "");
+            util.stdoutWrite(namesPrint(a, "{d} session(s) need migration; run: zaif migrate\n", .{changed_sessions}) catch "");
             return 1;
         }
-        stdoutWrite(namesPrint(a, "all sessions are at format {d}\n", .{session.format_version}) catch "");
+        util.stdoutWrite(namesPrint(a, "all sessions are at format {d}\n", .{session.format_version}) catch "");
         return 0;
     }
     if (opts.dry_run) {
         if (changed_sessions > 0) {
-            stdoutWrite(namesPrint(a, "dry run: {d} file(s) in {d} session(s) would be migrated; nothing was written\n", .{ changed_files, changed_sessions }) catch "");
+            util.stdoutWrite(namesPrint(a, "dry run: {d} file(s) in {d} session(s) would be migrated; nothing was written\n", .{ changed_files, changed_sessions }) catch "");
         } else {
-            stdoutWrite(namesPrint(a, "dry run: everything is already at format {d}\n", .{session.format_version}) catch "");
+            util.stdoutWrite(namesPrint(a, "dry run: everything is already at format {d}\n", .{session.format_version}) catch "");
         }
         return 0;
     }
     if (changed_sessions > 0) {
-        stdoutWrite(namesPrint(a, "migrated {d} file(s) in {d} session(s)\n", .{ changed_files, changed_sessions }) catch "");
+        util.stdoutWrite(namesPrint(a, "migrated {d} file(s) in {d} session(s)\n", .{ changed_files, changed_sessions }) catch "");
     } else {
-        stdoutWrite(namesPrint(a, "everything is already at format {d}\n", .{session.format_version}) catch "");
+        util.stdoutWrite(namesPrint(a, "everything is already at format {d}\n", .{session.format_version}) catch "");
     }
     return 0;
 }
@@ -542,7 +519,7 @@ test "migrating files writes backups and a matching transcript sha" {
     try std.testing.expectEqual(@as(i64, 1), tv.object.get("version").?.integer);
     try std.testing.expectEqual(@as(i64, 1), mv.object.get("version").?.integer);
     try std.testing.expectEqual(@as(i64, 3), mv.object.get("turn").?.integer);
-    const sha = try sha256Hex(a, tr_new);
+    const sha = try util.sha256Hex(a, tr_new);
     try std.testing.expectEqualStrings(sha, mv.object.get("transcript_sha").?.string);
     const backup_tr = try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, rep.files[0].backup.? });
     try std.testing.expectEqualStrings(old_tr, try Io.Dir.cwd().readFileAlloc(io, backup_tr, a, .limited(1 << 20)));

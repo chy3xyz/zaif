@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const bash_tool = @import("bash_tool.zig");
+const util = @import("util.zig");
 
 /// A build.zig.zon is small; one bounded read per directory is cheap.
 const max_zon_bytes: usize = 512 * 1024;
@@ -11,17 +11,9 @@ const max_walk_depth: usize = 8;
 
 /// True when the `zcli` meta-CLI is on PATH.
 pub fn onPath(alloc: std.mem.Allocator, io: Io) !bool {
-    const found = try bash_tool.resolveExecutable(alloc, io, "zcli", null);
+    const found = try util.resolveExecutable(alloc, io, "zcli", null);
     if (found) |path| alloc.free(path);
     return found != null;
-}
-
-fn absoluteDir(alloc: std.mem.Allocator, io: Io, dir: []const u8) ![]const u8 {
-    if (std.fs.path.isAbsolute(dir)) return try alloc.dupe(u8, dir);
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const n = Io.Dir.cwd().realPath(io, &buf) catch return try alloc.dupe(u8, dir);
-    if (dir.len == 0 or std.mem.eql(u8, dir, ".")) return try alloc.dupe(u8, buf[0..n]);
-    return try std.fmt.allocPrint(alloc, "{s}/{s}", .{ buf[0..n], dir });
 }
 
 /// A zcli project has a build.zig.zon naming zcli, or a src/commands
@@ -48,7 +40,7 @@ fn looksLikeZcli(alloc: std.mem.Allocator, io: Io, dir: []const u8) !bool {
 /// The walk stops at the checkout root (a .git entry) so a parent checkout
 /// cannot claim the task.
 pub fn isProject(alloc: std.mem.Allocator, io: Io, workdir: []const u8) !bool {
-    const start = try absoluteDir(alloc, io, workdir);
+    const start = try util.absoluteDir(alloc, io, workdir);
     defer alloc.free(start);
 
     var dir: []const u8 = start;

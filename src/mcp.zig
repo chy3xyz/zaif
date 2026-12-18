@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const util = @import("util.zig");
 const config = @import("config.zig");
 const session_mod = @import("session.zig");
 
@@ -57,12 +58,6 @@ pub const Reply = union(enum) {
 pub const ErrorInfo = struct {
     timeout_s: u32 = 0,
 };
-
-fn nowMs() i64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts);
-    return @as(i64, @intCast(ts.sec)) * 1000 + @divFloor(@as(i64, @intCast(ts.nsec)), std.time.ns_per_ms);
-}
 
 /// A plain-language label for an error without a Client detail.
 pub fn errorMessage(err: anyerror) []const u8 {
@@ -221,17 +216,7 @@ fn listedIn(name: []const u8, allow: []const []const u8) bool {
 /// with a slash is used as given.
 fn resolveExecutable(alloc: std.mem.Allocator, io: Io, name: []const u8, environ: *const std.process.Environ.Map) !?[]u8 {
     if (std.mem.indexOfScalar(u8, name, '/') != null) return null;
-    const path = environ.get("PATH") orelse "/usr/bin:/bin:/usr/sbin:/sbin";
-    var it = std.mem.tokenizeScalar(u8, path, ':');
-    while (it.next()) |dir_p| {
-        const cand = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir_p, name });
-        Io.Dir.accessAbsolute(io, cand, .{}) catch {
-            alloc.free(cand);
-            continue;
-        };
-        return cand;
-    }
-    return error.CommandNotFound;
+    return (try util.resolveExecutable(alloc, io, name, environ)) orelse error.CommandNotFound;
 }
 
 /// A live stdio MCP server connection. The allocator must outlive the
@@ -312,7 +297,7 @@ pub const Client = struct {
                 self.pending.shrinkRetainingCapacity(rest.len);
                 return copy;
             }
-            const now = nowMs();
+            const now = util.nowMs();
             if (now >= deadline_ms) {
                 self.setDetail("timed out after {d}s waiting for the MCP server", .{(self.timeout_ms + 999) / 1000});
                 return error.Timeout;
@@ -350,7 +335,7 @@ pub const Client = struct {
         const id = self.next_id;
         const line = try requestLine(self.alloc, id, method, params);
         try self.sendLine(line);
-        const deadline = nowMs() + @as(i64, self.timeout_ms);
+        const deadline = util.nowMs() + @as(i64, self.timeout_ms);
         while (true) {
             const reply_line = try self.readLine(deadline);
             const reply = parseReply(self.alloc, reply_line, id) catch |err| {
@@ -559,18 +544,6 @@ fn printUsage() void {
     std.debug.print("       zaif mcp call SERVER TOOL [--args JSON] [--session NAME]\n", .{});
 }
 
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
-}
-
 const ServerReport = struct {
     name: []const u8,
     tools: []const Tool = &.{},
@@ -663,7 +636,7 @@ fn listServers(alloc: std.mem.Allocator, io: Io, cfg: config.Config, json: bool)
             }
         }
     }
-    stdoutWrite(aw.written());
+    util.stdoutWrite(aw.written());
     for (reports.items) |rep| {
         if (rep.err) |msg| std.debug.print("zaif mcp: server \"{s}\": {s}\n", .{ rep.name, msg });
     }
@@ -719,8 +692,8 @@ fn callServer(alloc: std.mem.Allocator, io: Io, cfg: config.Config, opts: Option
         return 1;
     };
     if (outcome.text.len > 0) {
-        stdoutWrite(outcome.text);
-        if (outcome.text[outcome.text.len - 1] != '\n') stdoutWrite("\n");
+        util.stdoutWrite(outcome.text);
+        if (outcome.text[outcome.text.len - 1] != '\n') util.stdoutWrite("\n");
     }
     if (outcome.is_error) {
         std.debug.print("zaif mcp: tool \"{s}\" reported an error (isError)\n", .{tool_name});

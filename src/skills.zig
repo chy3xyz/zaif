@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const util = @import("util.zig");
 const config = @import("config.zig");
 const prompt_text = @import("prompt.zig");
 const session_mod = @import("session.zig");
@@ -161,21 +162,9 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
         }
         if (bad > 0) try w.print("\n{d} of {d} skills need a look\n", .{ bad, skills.len });
     }
-    stdoutWrite(aw.written());
+    util.stdoutWrite(aw.written());
     if (opts.check_only and bad > 0) return 1;
     return 0;
-}
-
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
 }
 
 test "a skill with no first line is reported and a normal one is not" {

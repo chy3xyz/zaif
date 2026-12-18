@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const util = @import("util.zig");
 const config = @import("config.zig");
 const persona = @import("persona.zig");
 const facet = @import("facet.zig");
@@ -94,16 +95,6 @@ fn addFile(
     return state.exists;
 }
 
-/// prompt.zig's lookup resolves a relative workdir the same way; copied here
-/// so the guard's walk matches the one that built the prompt.
-fn absoluteDir(alloc: std.mem.Allocator, io: Io, dir: []const u8) ![]const u8 {
-    if (std.fs.path.isAbsolute(dir)) return alloc.dupe(u8, dir);
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const n = Io.Dir.cwd().realPath(io, &buf) catch return alloc.dupe(u8, dir);
-    if (dir.len == 0 or std.mem.eql(u8, dir, ".")) return alloc.dupe(u8, buf[0..n]);
-    return std.fmt.allocPrint(alloc, "{s}/{s}", .{ buf[0..n], dir });
-}
-
 /// Every candidate path the AGENTS.md lookup walks, whether or not it exists,
 /// up to the checkout root (.git) and the depth limit. The candidate set is
 /// kept stable when a nearer file appears: the diff says "added" for that file
@@ -115,7 +106,7 @@ fn addProjectFiles(
     workdir: []const u8,
     file_name: []const u8,
 ) !void {
-    const start = try absoluteDir(alloc, io, workdir);
+    const start = try util.absoluteDir(alloc, io, workdir);
     defer alloc.free(start);
     var dir: []const u8 = start;
     var depth: u8 = 0;
@@ -545,20 +536,8 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
     } else {
         try writeText(opts.session, cfg, report, &aw.writer);
     }
-    stdoutWrite(aw.written());
+    util.stdoutWrite(aw.written());
     return 0;
-}
-
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
 }
 
 test "a snapshot hashes instruction sources and diff reports changed, added and removed files" {

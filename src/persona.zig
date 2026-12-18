@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const util = @import("util.zig");
 const config = @import("config.zig");
 const facet = @import("facet.zig");
 const prompt_text = @import("prompt.zig");
@@ -123,8 +124,8 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
         };
         // A session directory can hold transcripts; make it owner-only like
         // the directories a run creates (mkdir keeps whatever the umask gave).
-        chmodOwnerOnly(a, base);
-        chmodOwnerOnly(a, session_dir);
+        util.chmodOwnerOnly(a, base);
+        util.chmodOwnerOnly(a, session_dir);
         Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = template, .flags = .{ .permissions = config.file_permissions } }) catch |err| {
             std.debug.print("zaif: cannot write {s}: {s}\n", .{ path, @errorName(err) });
             return 1;
@@ -181,27 +182,8 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
             try w.print("write one with: zaif persona --init --session {s}\n", .{name});
         }
     }
-    stdoutWrite(aw.written());
+    util.stdoutWrite(aw.written());
     return 0;
-}
-
-fn chmodOwnerOnly(alloc: std.mem.Allocator, path: []const u8) void {
-    if (path.len == 0) return;
-    const z = alloc.dupeSentinel(u8, path, 0) catch return;
-    defer alloc.free(z);
-    _ = std.c.chmod(z.ptr, 0o700);
-}
-
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
 }
 
 test "the default persona file is the session's own persona.md" {

@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const util = @import("util.zig");
 const config = @import("config.zig");
 const session_mod = @import("session.zig");
 
@@ -249,7 +250,7 @@ fn listCommand(a: std.mem.Allocator, io: Io, base: []const u8, cfg: config.Confi
             try w.print("  path: {s}\n", .{e.path});
         }
     }
-    stdoutWrite(aw.written());
+    util.stdoutWrite(aw.written());
     return 0;
 }
 
@@ -269,8 +270,8 @@ fn initCommand(a: std.mem.Allocator, io: Io, base: []const u8, cfg: config.Confi
         std.debug.print("zaif: cannot create {s}: {s}\n", .{ dir, @errorName(err) });
         return 1;
     };
-    chmodOwnerOnly(a, base);
-    chmodOwnerOnly(a, dir);
+    util.chmodOwnerOnly(a, base);
+    util.chmodOwnerOnly(a, dir);
     Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = template, .flags = .{ .permissions = config.file_permissions } }) catch |err| {
         std.debug.print("zaif: cannot write {s}: {s}\n", .{ path, @errorName(err) });
         return 1;
@@ -301,8 +302,8 @@ fn useCommand(a: std.mem.Allocator, io: Io, base: []const u8, name_opt: ?[]const
         std.debug.print("zaif: cannot create {s}: {s}\n", .{ session_dir, @errorName(err) });
         return 1;
     };
-    chmodOwnerOnly(a, base);
-    chmodOwnerOnly(a, session_dir);
+    util.chmodOwnerOnly(a, base);
+    util.chmodOwnerOnly(a, session_dir);
     if (!try setFacetInConfig(a, io, cfg_path, name)) return 1;
     std.debug.print("zaif: session {s} now uses facet \"{s}\"\n  config: {s}\n  reads: {s}\n", .{ sname, name, cfg_path, path });
     return 0;
@@ -336,25 +337,6 @@ fn setFacetInConfig(a: std.mem.Allocator, io: Io, cfg_path: []const u8, name: []
         return false;
     };
     return true;
-}
-
-fn chmodOwnerOnly(alloc: std.mem.Allocator, path: []const u8) void {
-    if (path.len == 0) return;
-    const z = alloc.dupeSentinel(u8, path, 0) catch return;
-    defer alloc.free(z);
-    _ = std.c.chmod(z.ptr, 0o700);
-}
-
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
 }
 
 test "facet names are one safe file name" {

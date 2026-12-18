@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const util = @import("util.zig");
 const config = @import("config.zig");
 const memory = @import("memory.zig");
 const persona = @import("persona.zig");
@@ -397,20 +398,8 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
             try w.print("{s}:{d}: {s}  (score {d})\n", .{ h.path, h.line, h.text, h.score });
         }
     }
-    stdoutWrite(aw.written());
+    util.stdoutWrite(aw.written());
     return 0;
-}
-
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
 }
 
 test "recall terms are case-insensitive and all must occur" {

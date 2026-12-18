@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const util = @import("util.zig");
 const config = @import("config.zig");
 const session_mod = @import("session.zig");
 
@@ -185,20 +186,8 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
             });
         }
     }
-    stdoutWrite(aw.written());
+    util.stdoutWrite(aw.written());
     return 0;
-}
-
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
 }
 
 test "isoTimestamp formats UTC" {

@@ -115,7 +115,7 @@ pub fn pushTitleWithEnv(alloc: std.mem.Allocator, io: Io, env: Env, text: []cons
 }
 
 /// Find a bare command name on PATH (a missing PATH falls back to the usual
-/// system directories, like bash_tool.resolveExecutable). The caller owns the
+/// system directories, like util.resolveExecutable). The caller owns the
 /// result. A name with a '/' is used as given and is not searched.
 fn resolveOnPath(alloc: std.mem.Allocator, io: Io, name: []const u8, path: ?[]const u8) !?[]u8 {
     if (std.mem.indexOfScalar(u8, name, '/') != null) return null;

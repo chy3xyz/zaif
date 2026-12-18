@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const bash_tool = @import("../bash_tool.zig");
+const util = @import("../util.zig");
 const types = @import("ctx.zig");
 const transcript = @import("transcript.zig");
 
@@ -143,12 +143,12 @@ fn resizeImage(ag: *Agent, path: []const u8, max_pixels: usize) !?[]const u8 {
     const box_s = try std.fmt.bufPrint(&box_buf, "{d}x{d}", .{ side, side });
     const out = try std.fmt.allocPrint(a, "{s}/resized-{s}", .{ ag.paths.log_dir, std.fs.path.basename(path) });
 
-    if (bash_tool.resolveExecutable(ag.alloc, ag.io, "sips", null) catch null) |exe| {
+    if (util.resolveExecutable(ag.alloc, ag.io, "sips", null) catch null) |exe| {
         defer ag.alloc.free(exe);
         const argv = [_][]const u8{ exe, "-Z", side_s, path, "--out", out };
         if (runQuiet(ag, &argv)) return out;
     }
-    if (bash_tool.resolveExecutable(ag.alloc, ag.io, "magick", null) catch null) |exe| {
+    if (util.resolveExecutable(ag.alloc, ag.io, "magick", null) catch null) |exe| {
         defer ag.alloc.free(exe);
         const argv = [_][]const u8{ exe, path, "-resize", box_s, out };
         if (runQuiet(ag, &argv)) return out;

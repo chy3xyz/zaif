@@ -6,6 +6,7 @@ const std = @import("std");
 const interrupt = @import("interrupt.zig");
 const sandbox = @import("sandbox.zig");
 const Io = std.Io;
+const util = @import("util.zig");
 
 pub const RunResult = struct {
     /// Result text exactly as it goes into the transcript (never empty).
@@ -98,43 +99,10 @@ fn readBodyTrimmed(alloc: std.mem.Allocator, io: Io, path: []const u8, max_chars
     return try w.toOwnedSlice();
 }
 
-pub fn nowMs() i64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts);
-    return @as(i64, @intCast(ts.sec)) * 1000 + @divFloor(@as(i64, @intCast(ts.nsec)), std.time.ns_per_ms);
-}
-
 fn nanosleep(ns: u64) void {
     var req: std.c.timespec = .{ .sec = @intCast(ns / std.time.ns_per_s), .nsec = @intCast(ns % std.time.ns_per_s) };
     var rem: std.c.timespec = undefined;
     _ = std.c.nanosleep(&req, &rem);
-}
-
-/// Resolve "bash" (or any bare command) to an absolute path: posix_spawn
-/// does no PATH lookup of its own when a custom environ map is given, so a
-/// bare "bash" can fail with FileNotFound. Search PATH ourselves.
-pub fn resolveExecutable(alloc: std.mem.Allocator, io: Io, name: []const u8, environ: ?*const std.process.Environ.Map) !?[]u8 {
-    if (std.mem.indexOfScalar(u8, name, '/') != null) return null; // absolute/relative as-is
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    var path: []const u8 = blk: {
-        if (environ) |env| {
-            if (env.get("PATH")) |p| break :blk p;
-            break :blk "/usr/bin:/bin:/usr/sbin:/sbin";
-        }
-        break :blk if (std.c.getenv("PATH")) |p| std.mem.span(p) else "/usr/bin:/bin:/usr/sbin:/sbin";
-    };
-    _ = &path_buf;
-    _ = &path;
-    var it = std.mem.tokenizeScalar(u8, path, ':');
-    while (it.next()) |dir_p| {
-        const cand = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir_p, name });
-        Io.Dir.accessAbsolute(io, cand, .{}) catch {
-            alloc.free(cand);
-            continue;
-        };
-        return cand;
-    }
-    return null;
 }
 
 /// mkdir -p for the outputs directory (no makePath in Io.Dir 0.17).
@@ -167,7 +135,7 @@ fn canonicalPath(alloc: std.mem.Allocator, io: Io, path: []const u8) ![]const u8
 }
 
 pub fn run(alloc: std.mem.Allocator, io: Io, opts: Opts) !RunResult {
-    const t0 = nowMs();
+    const t0 = util.nowMs();
     var killed_by_timeout = false;
     const dir = Io.Dir.cwd();
 
@@ -182,7 +150,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Opts) !RunResult {
     // child inherits the file offset, so its output starts right after it.
     ensureDirAll(outputs_dir);
 
-    const bash_path: []const u8 = (try resolveExecutable(alloc, io, "bash", opts.environ)) orelse "bash";
+    const bash_path: []const u8 = (try util.resolveExecutable(alloc, io, "bash", opts.environ)) orelse "bash";
     defer if (bash_path.ptr != "bash".ptr) alloc.free(bash_path);
 
     // The optional OS sandbox wraps the shell; it never replaces it. A mode
@@ -194,7 +162,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Opts) !RunResult {
     defer sandbox_arena.deinit();
     var argv: []const []const u8 = &.{ bash_path, "-lc", opts.command };
     if (sandbox_mode != .off) {
-        helper_path = (try resolveExecutable(alloc, io, sandbox.helperName(), opts.environ)) orelse
+        helper_path = (try util.resolveExecutable(alloc, io, sandbox.helperName(), opts.environ)) orelse
             return error.SandboxHelperMissing;
         const sa = sandbox_arena.allocator();
         argv = try sandbox.wrapArgv(sa, helper_path.?, bash_path, opts.command, sandbox_mode, opts.sandbox_network, .{
@@ -257,7 +225,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Opts) !RunResult {
     };
     done.store(true, .release);
 
-    const dur_s = @as(f64, @floatFromInt(nowMs() - t0)) / 1000.0;
+    const dur_s = @as(f64, @floatFromInt(util.nowMs() - t0)) / 1000.0;
     if (term == .signal and term.signal == .KILL and dur_s >= @as(f64, @floatFromInt(opts.timeout_s)) * 0.9) {
         killed_by_timeout = true;
     }

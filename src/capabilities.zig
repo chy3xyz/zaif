@@ -10,7 +10,7 @@ const config = @import("config.zig");
 const prompt_text = @import("prompt.zig");
 const session_mod = @import("session.zig");
 const attach = @import("attach.zig");
-const bash_tool = @import("bash_tool.zig");
+const util = @import("util.zig");
 const sandbox = @import("sandbox.zig");
 const web_paths = @import("web/paths.zig");
 const web_store = @import("web/store.zig");
@@ -58,15 +58,6 @@ pub const Summary = struct {
     attach_socket: []const u8,
     attach_socket_present: bool,
 };
-
-fn currentDirAlloc(alloc: std.mem.Allocator) ?[]const u8 {
-    const Cwd = struct {
-        extern "c" fn getcwd(buf: [*]u8, size: usize) ?[*:0]u8;
-    };
-    var buf: [4096]u8 = undefined;
-    const p = Cwd.getcwd(&buf, buf.len) orelse return null;
-    return alloc.dupe(u8, std.mem.span(p)) catch null;
-}
 
 fn profileName(p: prompt_text.ToolProfile) []const u8 {
     return switch (p) {
@@ -131,7 +122,7 @@ pub fn build(
     const workdir = if (cfg.workdir) |w|
         try alloc.dupe(u8, w)
     else
-        try alloc.dupe(u8, currentDirAlloc(alloc) orelse ".");
+        try alloc.dupe(u8, util.currentDirAlloc(alloc) orelse ".");
 
     var web_on = false;
     var web_read_only = false;
@@ -144,7 +135,7 @@ pub fn build(
 
     const socket = try attach.socketPath(alloc, paths.base, paths.dir);
     const socket_present = if (Io.Dir.cwd().access(io, socket, .{})) |_| true else |_| false;
-    const helper_path = bash_tool.resolveExecutable(alloc, io, sandbox.helperName(), null) catch null;
+    const helper_path = util.resolveExecutable(alloc, io, sandbox.helperName(), null) catch null;
 
     return .{
         .session = try alloc.dupe(u8, session_name),
@@ -311,20 +302,8 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Options) !u8 {
     } else {
         try writeText(summary, &aw.writer);
     }
-    stdoutWrite(aw.written());
+    util.stdoutWrite(aw.written());
     return 0;
-}
-
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
 }
 
 const TestEnv = struct {
@@ -436,7 +415,7 @@ test "the capability summary reports the configured sandbox, network and helper"
     try std.testing.expectEqualStrings("workspace", s.sandbox);
     try std.testing.expect(s.sandbox_network);
     try std.testing.expectEqualStrings(sandbox.helperName(), s.sandbox_helper);
-    const helper_path = bash_tool.resolveExecutable(a, io, sandbox.helperName(), null) catch null;
+    const helper_path = util.resolveExecutable(a, io, sandbox.helperName(), null) catch null;
     try std.testing.expectEqual(helper_path != null, s.sandbox_helper_found);
 
     var aw: std.Io.Writer.Allocating = .init(a);

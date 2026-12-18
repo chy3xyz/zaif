@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const util = @import("util.zig");
 const config = @import("config.zig");
 const session = @import("session.zig");
 
@@ -35,33 +36,15 @@ const max_tar_bytes: usize = 512 * 1024 * 1024;
 const max_entry_bytes: usize = 64 * 1024 * 1024;
 const max_entries: usize = 8192;
 
-fn nowMs() i64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts);
-    return @as(i64, @intCast(ts.sec)) * 1000 + @divFloor(@as(i64, @intCast(ts.nsec)), std.time.ns_per_ms);
-}
-
 fn nowSec() i64 {
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts);
     return @intCast(ts.sec);
 }
 
-fn stdoutWrite(text: []const u8) void {
-    const Cw = struct {
-        extern "c" fn write(fd: i32, buf: [*]const u8, count: usize) isize;
-    };
-    var written: usize = 0;
-    while (written < text.len) {
-        const n = Cw.write(1, text.ptr + written, text.len - written);
-        if (n <= 0) return;
-        written += @intCast(n);
-    }
-}
-
 fn writeStdout(alloc: std.mem.Allocator, comptime fmt: []const u8, args: anytype) void {
     const text = std.fmt.allocPrint(alloc, fmt, args) catch return;
-    stdoutWrite(text);
+    util.stdoutWrite(text);
 }
 
 /// Files a session accumulates while it runs and that should not travel:
@@ -453,7 +436,7 @@ fn makeTempDir(alloc: std.mem.Allocator, io: Io, base: []const u8) ![]const u8 {
     const pid = std.c.getpid();
     var attempt: u32 = 0;
     while (attempt < 64) : (attempt += 1) {
-        const path = try std.fmt.allocPrint(alloc, "{s}/.import-{d}-{d}-{d}", .{ base, pid, nowMs(), attempt });
+        const path = try std.fmt.allocPrint(alloc, "{s}/.import-{d}-{d}-{d}", .{ base, pid, util.nowMs(), attempt });
         if (Io.Dir.cwd().createDir(io, path, .fromMode(0o700))) |_| return path else |err| switch (err) {
             error.PathAlreadyExists => continue,
             else => return err,
@@ -542,7 +525,7 @@ pub fn runExport(alloc: std.mem.Allocator, io: Io, opts: ExportOptions) !u8 {
         const found = try exportableNames(a, io, base);
         for (found) |n| try names.append(a, n);
         if (names.items.len == 0) {
-            stdoutWrite("no sessions to export\n");
+            util.stdoutWrite("no sessions to export\n");
             return 0;
         }
     } else {
@@ -676,7 +659,7 @@ fn printJson(alloc: std.mem.Allocator, value: std.json.Value) !void {
     var aw: std.Io.Writer.Allocating = .init(alloc);
     try std.json.Stringify.value(value, .{ .whitespace = .indent_1 }, &aw.writer);
     try aw.writer.writeAll("\n");
-    stdoutWrite(aw.written());
+    util.stdoutWrite(aw.written());
 }
 
 // ---------------------------------------------------------------- tests
