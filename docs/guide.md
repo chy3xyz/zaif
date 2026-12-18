@@ -18,7 +18,7 @@ It maps `uname -s`/`uname -m` to one of four targets (`aarch64-macos`,
 `--version TAG` it resolves the newest release tag by following
 `https://github.com/chy3xyz/zaif/releases/latest` to its
 `/releases/tag/<tag>` URL and taking the last path component (no GitHub API
-call, so no rate limit); `--version v0.7.0` (or `0.7.0`) skips that step. It
+call, so no rate limit); `--version v0.8.0` (or `0.8.0`) skips that step. It
 then downloads `zaif-<tag>-<target>.tar.gz` and its `.sha256` from
 `https://github.com/chy3xyz/zaif/releases/download/<tag>/`, checks the
 checksum with `sha256sum`, `shasum -a 256` or `openssl`, extracts it and

@@ -35,7 +35,7 @@ use it.
 
 ## Status
 
-zaif is at 0.7.0. The 1.0 scope is shipped: the agent loop, the versioned
+zaif is at 0.8.0. The 1.0 scope is shipped: the agent loop, the versioned
 session format and migration, the persona file and facets, the shared memory
 index and life log, the self-extending CLI, a browser terminal, CLI attach,
 capability reporting and release archives. `docs/capabilities.md` says what
@@ -58,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/chy3xyz/zaif/main/install.sh | sh
 
 It detects the target for this machine, resolves the latest release tag by
 following the `releases/latest` redirect on GitHub (or pass
-`--version v0.7.0`), downloads the matching archive and its `.sha256`, checks
+`--version v0.8.0`), downloads the matching archive and its `.sha256`, checks
 the checksum, installs `zaif` to `~/.local/bin` (`--dir DIR` changes that) and
 prints a `PATH` hint. `curl ... | sh -s -- --dry-run` shows the target, URLs
 and destination without the network; `--print-target` prints the target alone.
@@ -76,7 +76,7 @@ pick the archive for your machine:
 | Linux, arm64 | `Linux` / `aarch64` | `aarch64-linux-musl` |
 
 ```sh
-TAG=v0.7.0                    # the release you are installing
+TAG=v0.8.0                    # the release you are installing
 TARGET=aarch64-macos          # from the table above
 curl -fLO "https://github.com/chy3xyz/zaif/releases/download/$TAG/zaif-$TAG-$TARGET.tar.gz"
 curl -fLO "https://github.com/chy3xyz/zaif/releases/download/$TAG/zaif-$TAG-$TARGET.tar.gz.sha256"

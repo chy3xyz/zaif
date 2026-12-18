@@ -4,10 +4,27 @@ All notable changes to zaif, newest first. Each heading links to the tagged
 release on GitHub. Release tags keep the leading `v`; `zaif --version` prints
 the same version without it.
 
-## [Unreleased]
+## [v0.8.0](https://github.com/chy3xyz/zaif/releases/tag/v0.8.0) — 2026-12-18
 
 ### Added
 
+- **Bash sandbox.** `sandbox` in `config.json` is `"off"` (the default),
+  `"workspace"` or `"read-only"`, and `sandbox_network` defaults to false.
+  macOS runs the shell under `sandbox-exec` (Seatbelt), Linux under `bwrap`;
+  `workspace` allows writes only to the workdir, `/tmp` and
+  `<session>/log/outputs`. A missing helper or an invalid mode refuses the
+  bash call instead of running it unsandboxed. The prompt carries one line and
+  `zaif capabilities` reports the mode and the helper.
+- **Hooks.** `hooks.pre_bash` and `hooks.post_bash` (plus `timeout_s`) run user
+  shell commands around each bash tool call with `ZAIF_HOOK`, `ZAIF_COMMAND`,
+  `ZAIF_WORKDIR` and `ZAIF_SESSION`; `post_bash` also sees `ZAIF_EXIT` and
+  `ZAIF_ELAPSED_MS`. A non-zero `pre_bash` blocks the command and becomes the
+  tool result; hook output is clipped to 2000 characters.
+- **MCP bridge.** `mcp_servers` (name, command, args, env) and `mcp_timeout_s`
+  add stdio Model Context Protocol servers without a second tool:
+  `zaif mcp list [--json]` shows `tools/list`, `zaif mcp call SERVER TOOL
+  --args '<JSON>'` runs `tools/call`; the prompt carries a bounded note naming
+  the tools.
 - `install.sh`, a POSIX `sh` installer. It detects the host target
   (`aarch64-macos`, `x86_64-macos`, `x86_64-linux-musl`,
   `aarch64-linux-musl`), resolves the latest release tag by following the
@@ -19,7 +36,6 @@ the same version without it.
 - `packaging/homebrew/zaif.rb`, a Homebrew formula template that wraps the
   prebuilt archives, and GitHub issue templates for bug reports and feature
   requests.
-
 ## [v0.7.0](https://github.com/chy3xyz/zaif/releases/tag/v0.7.0) — 2026-12-18
 
 ### Added
