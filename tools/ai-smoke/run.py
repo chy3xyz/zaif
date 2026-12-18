@@ -2721,7 +2721,8 @@ def case_sandbox(root):
     with open(os.path.join(work, "probe.txt"), "w") as f:
         f.write("probe-content\n")
     inside = os.path.join(work, "sandbox-inside.txt")
-    outside = os.path.join(root, "sandbox-outside.txt")
+    # Not under /tmp: workspace mode allows /tmp, so a Linux tempdir root there would not prove anything.
+    outside = os.path.join(os.path.expanduser("~"), "zaif-sandbox-outside-%d.txt" % os.getpid())
     readonly = os.path.join(work, "sandbox-readonly.txt")
     tmpfile = os.path.join("/tmp", "zaif-sandbox-smoke-%d.txt" % os.getpid())
     output_file = os.path.join(env.dir, "log", "outputs", "sandbox-write.txt")
@@ -2791,7 +2792,7 @@ def case_sandbox(root):
         check("the prompt says the sandbox is on, its writes and its network",
               "sandboxed (workspace)" in system and "writes are limited to the workdir" in system
               and "network is off" in system, system[:500])
-        check("the default sandbox has network off", "NET-CONNECTED" not in tool_outputs())
+        check("the default sandbox has network off", "NET-CONNECTED" not in tool_outputs(), tool_outputs()[-500:])
         cap = env.cli("capabilities", "--session", "sandbox", "--json")
         try:
             doc = json.loads(cap.stdout)
@@ -2848,6 +2849,8 @@ def case_sandbox(root):
     finally:
         stop.set()
         listener.close()
+        if os.path.exists(outside):
+            os.remove(outside)
     return None
 
 def case_guard(root):
