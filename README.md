@@ -10,6 +10,11 @@
 One static Zig binary. One bash tool. A memory that outlives the session —
 and a command line that grows while you work.
 
+![zaif — a terminal-native AI coding agent with a memory](docs/social-preview.png)
+
+Open source (MIT) · no telemetry · a single 2.5 MB binary for macOS and Linux ·
+OpenAI-compatible + Anthropic
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/chy3xyz/zaif/main/install.sh | sh
 ```
