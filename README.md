@@ -162,6 +162,7 @@ tools are good, and they are a different bet.
 | [docs/session-format.md](docs/session-format.md) | the versioned session format (v1) and migration |
 | [docs/web.md](docs/web.md) | the browser terminal gateway |
 | [docs/vision.md](docs/vision.md) | the roadmap and direction |
+| [docs/sleep.md](docs/sleep.md) | a design note (not implemented): sleep-time consolidation of memory between days |
 | [CHANGELOG.md](CHANGELOG.md) | what shipped in each release |
 | [AGENTS.md](AGENTS.md) | the code map and contributor notes |
 

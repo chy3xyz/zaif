@@ -197,3 +197,9 @@ template and issue templates live under `packaging/homebrew/` and
    a helper that is missing or a mode that is invalid refuses the bash call
    rather than running it unsandboxed; `zaif capabilities` and one prompt line
    report the effective settings.
+
+## Open ideas
+
+- **Sleep-time consolidation** — an offline pass between days: replay the
+  day's [life.log](guide.md) traces, curate the memory index, leave a short
+  wake-up brief. Design note (idea only): [sleep.md](sleep.md).
