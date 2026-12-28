@@ -460,12 +460,12 @@ pub fn runTask(ctx: *Ctx) !TaskResult {
         // Mid-turn transcript adoption (the model may edit while tools ran).
         try adoptEditedTranscript(ag, alloc, &notes);
 
-        // Meter line.
+        // Meter line: telemetry goes to stderr, never into the transcript.
         {
             const elapsed_min = @as(f64, @floatFromInt(nowMs() - ag.run_t0)) / 60_000.0;
             var sbuf: [512]u8 = undefined;
             const line = meter.statusLine(&sbuf, ag.meta.turn, ag.meta.last_context_tokens, ag.meta.input_tokens, ag.meta.cached_tokens, ag.meta.output_tokens, ag.meta.cost_usd, ag.meta.cost_known, elapsed_min);
-            try notes.append(alloc, try alloc.dupe(u8, line));
+            stderrPrint("{s}\n", .{line});
             var tbuf: [64]u8 = undefined;
             const tline = meterTitle(&tbuf, ag.meta.turn, ag.meta.last_context_tokens, ag.meta.cost_usd, ag.meta.cost_known, false);
             pushPaneTitle(ctx, tline);

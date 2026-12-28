@@ -13,8 +13,5 @@ after you finish replying. This session is a continuous identity: keep the
 transcript useful for the person you are working with and for your future self.
 You can also add {image_part} to show the model a picture.
 
-After each turn the harness appends a meter line (turn, context size, tokens,
-cost, elapsed time).
-
 Do not narrate. When the task is done, reply directly with the result and call
 no tools.
