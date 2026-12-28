@@ -38,16 +38,33 @@ pub const Opts = struct {
     sandbox_network: bool = false,
 };
 
+/// Head byte count <= max_len that does not cut inside a multi-byte UTF-8
+/// sequence. On ASCII text this equals @min(text.len, max_len).
+fn utf8HeadLen(text: []const u8, max_len: usize) usize {
+    var cut = @min(text.len, max_len);
+    while (cut > 0 and cut < text.len and (text[cut] & 0xC0) == 0x80) cut -= 1;
+    return cut;
+}
+
+/// Tail start index >= min_start that does not start inside a multi-byte UTF-8
+/// sequence. On ASCII text this equals @min(text.len, min_start).
+fn utf8TailStart(text: []const u8, min_start: usize) usize {
+    var start = @min(text.len, min_start);
+    while (start < text.len and (text[start] & 0xC0) == 0x80) start += 1;
+    return start;
+}
+
 fn truncateMiddle(alloc: std.mem.Allocator, text: []const u8, max_chars: usize, full_path: []const u8) ![]u8 {
     if (text.len <= max_chars) return try alloc.dupe(u8, text);
-    const head = max_chars / 2;
-    const tail = max_chars - head;
+    const head = utf8HeadLen(text, max_chars / 2);
+    const tail_start = utf8TailStart(text, text.len - (max_chars - max_chars / 2));
+    const keep_tail = text.len - tail_start;
     var w: std.Io.Writer.Allocating = .init(alloc);
     errdefer w.deinit();
     try w.writer.writeAll(text[0..head]);
-    const removed = text.len - max_chars;
+    const removed = text.len - head - keep_tail;
     try w.writer.print("\n...[{d} chars truncated; full output: {s}]...\n", .{ removed, full_path });
-    try w.writer.writeAll(text[text.len - tail ..]);
+    try w.writer.writeAll(text[tail_start..]);
     return try w.toOwnedSlice();
 }
 
@@ -98,9 +115,9 @@ fn readBodyTrimmed(alloc: std.mem.Allocator, io: Io, path: []const u8, max_chars
     const tail_n = try file.readPositionalAll(io, tail, size - window);
 
     const body = stripHeader(head[0..head_n]);
-    const keep_head = @min(body.len, max_chars / 2);
-    const keep_tail = @min(tail_n, max_chars - keep_head);
-    const tail_start = tail_n - keep_tail;
+    const keep_head = utf8HeadLen(body, @min(body.len, max_chars / 2));
+    const tail_start = utf8TailStart(tail, tail_n - @min(tail_n, max_chars - keep_head));
+    const keep_tail = tail_n - tail_start;
 
     var w: std.Io.Writer.Allocating = .init(alloc);
     errdefer w.deinit();
@@ -292,6 +309,58 @@ test "the command header is dropped from the reported output" {
     const out = try readBodyTrimmed(std.testing.allocator, io, path, 40_000);
     defer std.testing.allocator.free(out);
     try std.testing.expectEqualStrings("hi\n", out);
+}
+
+test "truncateMiddle never splits a multi-byte UTF-8 codepoint at either cut" {
+    const alloc = std.testing.allocator;
+    // 90 CJK characters = 270 bytes; max_chars = 81 puts head=40, tail=41,
+    // neither a multiple of 3, so byte-exact cuts land inside codepoints.
+    var text: std.Io.Writer.Allocating = .init(alloc);
+    defer text.deinit();
+    var i: usize = 0;
+    while (i < 90) : (i += 1) try text.writer.writeAll("中");
+    const src = try text.toOwnedSlice();
+    defer alloc.free(src);
+    const out = try truncateMiddle(alloc, src, 81, "/tmp/full.out");
+    defer alloc.free(out);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(out));
+    try std.testing.expect(std.mem.indexOf(u8, out, "chars truncated; full output: /tmp/full.out") != null);
+}
+
+test "readBodyTrimmed keeps UTF-8 boundaries on whole-file and windowed paths" {
+    const alloc = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    // PID-qualified paths: agent and CLI test roots run concurrently.
+    const small_path = try std.fmt.allocPrint(alloc, "/tmp/zaif-bash-tool-cjk-{d}-small.out", .{std.c.getpid()});
+    defer alloc.free(small_path);
+    defer Io.Dir.cwd().deleteFile(io, small_path) catch {};
+    {
+        const f = try Io.Dir.cwd().createFile(io, small_path, .{});
+        defer f.close(io);
+        try f.writeStreamingAll(io, "$ cat cjk.txt\n");
+        var i: usize = 0;
+        while (i < 300) : (i += 1) try f.writeStreamingAll(io, "中");
+    }
+    const small_out = try readBodyTrimmed(alloc, io, small_path, 81);
+    defer alloc.free(small_out);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(small_out));
+    try std.testing.expect(std.mem.indexOf(u8, small_out, "chars truncated; full output:") != null);
+
+    const big_path = try std.fmt.allocPrint(alloc, "/tmp/zaif-bash-tool-cjk-{d}-window.out", .{std.c.getpid()});
+    defer alloc.free(big_path);
+    defer Io.Dir.cwd().deleteFile(io, big_path) catch {};
+    {
+        const f = try Io.Dir.cwd().createFile(io, big_path, .{});
+        defer f.close(io);
+        try f.writeStreamingAll(io, "$ cat cjk.txt\n");
+        // 3,000 CJK characters = 9,000 bytes > window*2 for max_chars=100 (8,992).
+        var i: usize = 0;
+        while (i < 3000) : (i += 1) try f.writeStreamingAll(io, "测");
+    }
+    const big_out = try readBodyTrimmed(alloc, io, big_path, 100);
+    defer alloc.free(big_out);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(big_out));
+    try std.testing.expect(std.mem.indexOf(u8, big_out, "bytes truncated; full output:") != null);
 }
 
 test "a huge output is read as bounded windows, not as one file-sized buffer" {
