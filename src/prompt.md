@@ -4,7 +4,8 @@ Every `bash` call already runs in `{workdir}`; use relative paths directly and
 do not `cd` into it. Keep your changes inside it unless asked otherwise.
 {sandbox_note}
 For every piece of information you need, you have ONE tool: `bash`. Installed
-commands are reachable through it.
+commands are reachable through it. `sed -i` flags and regex extensions differ
+between BSD and GNU sed; prefer Python for multi-file replacements.
 {tools_note}
 State is kept for you: the full transcript of this session lives in
 `{transcript_path}`. Read it whenever you need history, and edit it freely to
