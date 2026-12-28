@@ -72,6 +72,9 @@ pub const CallOpts = struct {
     extra_headers: []const []const u8 = &.{},
     /// Budget for the connect probe, in milliseconds.
     connect_timeout_ms: u64 = 30_000,
+    /// Enable Anthropic prompt caching (cache_control: ephemeral) on the
+    /// stable prefix: system, tools and the last transcript block.
+    prompt_caching: bool = true,
 };
 
 /// One configured request header parsed from "Name: value".

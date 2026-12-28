@@ -68,6 +68,10 @@ pub const Config = struct {
     /// Extra request headers as "Name: value" strings, for gateways or custom
     /// auth. Empty sends only the provider's defaults.
     extra_headers: []const []const u8 = &.{},
+    /// Enable prompt caching on the Anthropic Messages API (cache_control:
+    /// ephemeral on the system, tools and transcript prefix). Set false for
+    /// gateways that reject cache_control. Ignored by OpenAI-chat providers.
+    prompt_caching: bool = true,
     bash_timeout_s: u32 = 120,
     tool_output_max_chars: usize = 40_000,
     /// OS sandbox around the bash tool: "off" (the default, unchanged

@@ -179,6 +179,7 @@ pub fn runTask(ctx: *Ctx) !TaskResult {
                 .temperature = cfg.temperature,
                 .max_tokens = cfg.max_tokens,
                 .extra_headers = cfg.extra_headers,
+                .prompt_caching = cfg.prompt_caching,
             };
             // Track output from this attempt only, so a retry cannot be
             // started after the terminal already showed half an answer.

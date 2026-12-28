@@ -37,9 +37,19 @@ fn roleMsg(a: std.mem.Allocator, role: []const u8, blocks: std.json.Array) !std.
     return .{ .object = om };
 }
 
+/// Mark a system block, tool definition or message content block as a
+/// prompt-caching breakpoint. Anthropic caches everything from the start of
+/// the request up to each breakpoint; the last one covers the whole prefix.
+fn markCacheable(a: std.mem.Allocator, v: *std.json.Value) !void {
+    if (v.* != .object) return;
+    var cc: std.json.ObjectMap = .{};
+    try cc.put(a, "type", .{ .string = "ephemeral" });
+    try v.object.put(a, "cache_control", .{ .object = cc });
+}
+
 /// Convert transcript items into Anthropic messages. Consecutive "tool"
 /// result items are merged into one user message of tool_result blocks.
-fn buildMessages(a: std.mem.Allocator, items: *const std.json.Value) !std.json.Array {
+fn buildMessages(a: std.mem.Allocator, items: *const std.json.Value, cache: bool) !std.json.Array {
     var msgs = std.json.Array.init(a);
     const arr = switch (items.*) {
         .array => |ar| ar,
@@ -117,11 +127,21 @@ fn buildMessages(a: std.mem.Allocator, items: *const std.json.Value) !std.json.A
             try msgs.append(try roleMsg(a, "user", blocks));
         }
     }
+    if (cache and msgs.items.len > 0) {
+        const last = &msgs.items[msgs.items.len - 1];
+        if (last.* == .object) {
+            if (last.object.get("content")) |cv| {
+                if (cv == .array and cv.array.items.len > 0) {
+                    try markCacheable(a, &cv.array.items[cv.array.items.len - 1]);
+                }
+            }
+        }
+    }
     return msgs;
 }
 
 /// The single bash tool, in Anthropic tools format.
-fn buildTools(a: std.mem.Allocator) !std.json.Array {
+fn buildTools(a: std.mem.Allocator, cache: bool) !std.json.Array {
     var tools = std.json.Array.init(a);
     const spec = std.json.parseFromSliceLeaky(std.json.Value, a, provider.bash_spec_json, .{}) catch return tools;
     if (spec != .object) return tools;
@@ -132,6 +152,7 @@ fn buildTools(a: std.mem.Allocator) !std.json.Array {
     try tom.put(a, "description", .{ .string = objStr(fnv.object, "description") });
     if (fnv.object.get("parameters")) |p| try tom.put(a, "input_schema", p);
     try tools.append(.{ .object = tom });
+    if (cache and tools.items.len > 0) try markCacheable(a, &tools.items[0]);
     return tools;
 }
 
@@ -145,9 +166,23 @@ fn buildBody(alloc: std.mem.Allocator, opts: CallOpts, stream: bool) ![]u8 {
     const max_tokens: i64 = if (opts.max_tokens) |n| @intCast(n) else default_max_tokens;
     try body_om.put(a, "max_tokens", .{ .integer = max_tokens });
     if (opts.temperature) |t| try body_om.put(a, "temperature", .{ .float = t });
-    try body_om.put(a, "system", .{ .string = opts.system });
-    try body_om.put(a, "messages", .{ .array = try buildMessages(a, opts.items) });
-    try body_om.put(a, "tools", .{ .array = try buildTools(a) });
+    const cache = opts.prompt_caching;
+    if (opts.system.len > 0) {
+        if (cache) {
+            var sb: std.json.ObjectMap = .{};
+            try sb.put(a, "type", .{ .string = "text" });
+            try sb.put(a, "text", .{ .string = opts.system });
+            var sb_val = std.json.Value{ .object = sb };
+            try markCacheable(a, &sb_val);
+            var sys_blocks = std.json.Array.init(a);
+            try sys_blocks.append(sb_val);
+            try body_om.put(a, "system", .{ .array = sys_blocks });
+        } else {
+            try body_om.put(a, "system", .{ .string = opts.system });
+        }
+    }
+    try body_om.put(a, "messages", .{ .array = try buildMessages(a, opts.items, cache) });
+    try body_om.put(a, "tools", .{ .array = try buildTools(a, cache) });
     try body_om.put(a, "stream", .{ .bool = stream });
 
     var aw: std.Io.Writer.Allocating = .init(a);
@@ -674,4 +709,44 @@ test "anthropic headers keep defaults and configured ones replace them" {
     try std.testing.expectEqual(@as(usize, 1), api_key_count);
     try std.testing.expect(version);
     try std.testing.expect(org);
+}
+
+test "anthropic prompt caching marks system, tools and transcript prefix" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const items_raw =
+        \\[{"role":"user","content":"hello"},{"role":"assistant","content":"ok"}]
+    ;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, items_raw, .{});
+    const opts: CallOpts = .{
+        .model = "claude-x",
+        .api_base = "http://x",
+        .api_key = "k",
+        .system = "sys",
+        .items = &parsed,
+    };
+
+    const body = try buildBody(a, opts, true);
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
+    const sys = doc.object.get("system").?;
+    try std.testing.expect(sys == .array and sys.array.items.len == 1);
+    const sys_block = sys.array.items[0].object;
+    try std.testing.expectEqualStrings("sys", objStr(sys_block, "text"));
+    try std.testing.expectEqualStrings("ephemeral", objStr(sys_block.get("cache_control").?.object, "type"));
+
+    const tools = doc.object.get("tools").?.array;
+    try std.testing.expectEqualStrings("ephemeral", objStr(tools.items[0].object.get("cache_control").?.object, "type"));
+
+    const msgs = doc.object.get("messages").?.array;
+    try std.testing.expectEqual(@as(usize, 2), msgs.items.len);
+    const last_content = msgs.items[1].object.get("content").?.array;
+    try std.testing.expectEqualStrings("ephemeral", objStr(last_content.items[last_content.items.len - 1].object.get("cache_control").?.object, "type"));
+
+    var off = opts;
+    off.prompt_caching = false;
+    const plain = try buildBody(a, off, true);
+    const plain_doc = try std.json.parseFromSliceLeaky(std.json.Value, a, plain, .{});
+    try std.testing.expectEqualStrings("sys", objStr(plain_doc.object, "system"));
+    try std.testing.expect(std.mem.indexOf(u8, plain, "cache_control") == null);
 }

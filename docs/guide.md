@@ -578,6 +578,7 @@ directory (see above), field by field.
 | `temperature` | unset (`null`) | Sampling temperature 0..2; the field is omitted when unset so the provider default applies |
 | `max_tokens` | unset (`null`) | Response token budget; omitted for OpenAI chat, Anthropic keeps its 16000 default when unset |
 | `extra_headers` | `[]` | Extra request headers as `Name: value` strings for gateways or custom auth; a configured name replaces the matching default header |
+| `prompt_caching` | `true` | On the Anthropic Messages API, mark the system block, tool definition and current transcript prefix with `cache_control: ephemeral`; set `false` for gateways that reject that field |
 | `workdir` | current directory | Where the bash tool runs |
 | `bash_timeout_s` | `120` | Per-command timeout; the process group is killed |
 | `tool_output_max_chars` | `40000` | Tool output cap before the middle is cut |
@@ -819,6 +820,15 @@ provider's default applies; Anthropic requires a budget and keeps its own
 example `"X-Trace: on"` or `"Authorization: Bearer gateway-token"`); a header
 whose name matches a default replaces it instead of being sent twice. Malformed
 lines (no colon, a non-token name, a line break in the value) are dropped.
+
+With `prompt_caching: true` (the default), the Anthropic Messages body sends
+`system` as a text block and places `cache_control: {"type": "ephemeral"}`
+breakpoints on the system block, the bash tool definition and the last block
+of the transcript. Anthropic then caches the stable prefix across turns, so
+each turn is billed mostly for its new messages instead of re-reading the
+system prompt, tool schema and history; `cache_read_input_tokens` is already
+counted in the meter. Gateways that do not support `cache_control` can set
+`"prompt_caching": false` to restore the plain string `system` field.
 
 Set `prices_usd_per_mtok` to `[input, cached input, output]` USD per million
 tokens for a model the built-in table does not know; a 0 in the first slot

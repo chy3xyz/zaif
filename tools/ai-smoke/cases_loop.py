@@ -160,9 +160,19 @@ def case_anthropic(root):
     check("anthropic headers", headers.get("x-api-key") == "smoke-key"
           and headers.get("anthropic-version") == "2023-06-01", headers.get("anthropic-version"))
     body = reqs[0]["body"]
-    check("system is a top-level field", isinstance(body.get("system"), str) and body["system"])
+    sys = body.get("system")
+    check("system is a cached text block", isinstance(sys, list) and len(sys) == 1
+          and isinstance(sys[0], dict) and sys[0].get("text")
+          and sys[0].get("cache_control", {}).get("type") == "ephemeral", sys)
+    check("tools carry a cache breakpoint", any(
+          t.get("cache_control", {}).get("type") == "ephemeral"
+          for t in body.get("tools", [])), body.get("tools"))
+    msgs = body.get("messages", [])
+    check("transcript prefix carries a cache breakpoint",
+          bool(msgs) and "cache_control" in json.dumps(msgs[-1]))
     second = json.dumps(reqs[1]["body"])
     check("tool_use is answered with tool_result", "tool_result" in second and "toolu_0" in second)
+    check("cache breakpoint follows the growing transcript", "cache_control" in second)
 
 
 def case_tools(root):
