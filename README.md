@@ -199,7 +199,7 @@ install -m755 zig-out/bin/zaif ~/.local/bin/zaif
 
 ## Status
 
-zaif is at **0.8.0** (December 2026). The 1.0 scope is shipped: the agent
+zaif is at **0.9.0** (December 2026). The 1.0 scope is shipped: the agent
 loop, versioned sessions, persona and memory, the self-extending CLI, a
 browser terminal, attach, the capability model, hooks, a bash sandbox and an
 MCP bridge. The next items are listed in [docs/vision.md](docs/vision.md) and

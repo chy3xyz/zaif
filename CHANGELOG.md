@@ -4,6 +4,54 @@ All notable changes to zaif, newest first. Each heading links to the tagged
 release on GitHub. Release tags keep the leading `v`; `zaif --version` prints
 the same version without it.
 
+## [v0.9.0](https://github.com/chy3xyz/zaif/releases/tag/v0.9.0) — 2026-12-28
+
+### Added
+
+- **Anthropic prompt caching.** `prompt_caching` (default `true`) sets
+  `cache_control` breakpoints on the system block, the bash tool definition
+  and the last transcript block for the Anthropic Messages API. Gateways
+  that do not support `cache_control` can set `"prompt_caching": false`.
+- **Cross-platform edit hints.** Tool guidance covers BSD vs GNU `sed`
+  differences for multi-file edits, and bash guidance states that commands
+  already run in the session workdir.
+
+### Changed
+
+- **Cache-stable system prompt prefix.** Session-specific paths
+  (`{workdir}`, `{transcript_path}` and the memory directory line) no longer
+  appear in the system prompt; bash exposes them to commands as
+  `ZAIF_TRANSCRIPT` and `ZAIF_MEMORY_DIR` instead. The tool registry prompt
+  drops `ok / uses` boilerplate and bash results end with `[exit N]`.
+  In HarnessLedger A/B testing on a local Qwen model this cut effective cost
+  (uncached + 0.1 x cached + output) by 20.1% at unchanged pass rate.
+- **Meter line moved to stderr.** Per-turn telemetry is written to stderr
+  (and still shown in host pane titles) instead of being injected into the
+  model transcript as a user message. In HarnessLedger A/B testing this
+  saved about 22% tokens per passed task (36 runs per arm, 100% pass).
+- **macOS BSD `sed` word-boundary feedback.** When a bash command combines
+  `sed` with `\b` on macOS, the tool result appends a short `[hint]` noting
+  that BSD `sed` does not treat `\b` as a word boundary and suggesting
+  Python or plain text replacement. In HarnessLedger T3 A/B this reduced
+  bash calls by 13.4% and effective cost by 24.9% at unchanged pass rate.
+
+### Fixed
+
+- **UTF-8-safe bash output truncation.** Middle truncation of large command
+  output (both the whole-file and the windowed read paths) now aligns its
+  head and tail cuts to UTF-8 codepoint boundaries instead of raw byte
+  offsets, so truncated CJK or other multi-byte output no longer puts
+  invalid UTF-8 into the tool result and request JSON. ASCII cuts and
+  marker strings are unchanged.
+
+### Internal
+
+- Split `src/agent.zig` into `src/agent/`, table-drive CLI dispatch and
+  numeric config validation, share small helpers in `src/util.zig`, and
+  split the ai-smoke runner into a harness and case modules.
+- Pin GitHub Actions, add syntax and ReleaseSafe checks to CI, add a landing
+  README, comparison and architecture docs, and publish a Pages site.
+
 ## [v0.8.0](https://github.com/chy3xyz/zaif/releases/tag/v0.8.0) — 2026-12-18
 
 ### Added

@@ -78,7 +78,7 @@ and facets, a memory index, a life log, and a command line that grows.
 
 ## It is early — and that is part of the offer
 
-zaif is at 0.8.0 and moved fast. The session format is versioned and ships
+zaif is at 0.9.0 and moved fast. The session format is versioned and ships
 with `zaif migrate`; sessions can be exported and imported; the capability
 document is explicit about gaps (reads, process execution, and anything
 outside the bash child tree are not confined). The source is MIT; the
