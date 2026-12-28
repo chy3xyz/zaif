@@ -441,7 +441,8 @@ pub fn rank(alloc: std.mem.Allocator, entries: []const Entry, limit: usize) ![]E
 }
 
 /// The prompt paragraph, or an empty string when nothing has paid off yet.
-/// Built once per run and deterministic, so it sits in the cached prefix.
+/// Names only: counts are kept in the registry file and `zaif commands`, but
+/// omitted here so the note stays stable across runs and sits in the cached prefix.
 pub fn renderPrompt(alloc: std.mem.Allocator, entries: []const Entry) ![]const u8 {
     const ranked = try rank(alloc, entries, max_prompt_commands);
     defer alloc.free(ranked);
@@ -452,7 +453,7 @@ pub fn renderPrompt(alloc: std.mem.Allocator, entries: []const Entry) ![]const u
     try w.writeAll("\nCommands that have paid off before: ");
     for (ranked, 0..) |e, i| {
         if (i > 0) try w.writeAll(", ");
-        try w.print("{s} ({d} ok / {d})", .{ e.name, e.ok, e.uses });
+        try w.writeAll(e.name);
     }
     try w.writeAll(". Prefer one of these when it fits the task.\n");
     return aw.toOwnedSlice();
@@ -678,7 +679,8 @@ test "top commands rank by successes, then rate, then name; the note names them"
     const note = try renderPrompt(gpa, &entries);
     defer gpa.free(note);
     try std.testing.expect(std.mem.indexOf(u8, note, "Commands that have paid off before:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, note, "two-two (2 ok / 2)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "two-two") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "ok /") == null);
     try std.testing.expect(std.mem.indexOf(u8, note, "never") == null);
 
     const empty = try renderPrompt(gpa, &.{});

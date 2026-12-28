@@ -150,7 +150,8 @@ test "a prompt rebuild picks up the facet and the shared memory store" {
     try std.testing.expect(std.mem.indexOf(u8, eng, "patient teacher") == null);
     try std.testing.expect(std.mem.indexOf(u8, eng, "SHARED-FACET fact") != null);
     try std.testing.expect(std.mem.indexOf(u8, eng, "SESSION-ONLY fact") == null);
-    try std.testing.expect(std.mem.indexOf(u8, eng, "Directory: " ++ dir ++ "/memory") != null);
+    try std.testing.expect(std.mem.indexOf(u8, eng, "Directory: $ZAIF_MEMORY_DIR") != null);
+    try std.testing.expect(std.mem.indexOf(u8, eng, dir) == null);
 
     cfg.facet = "poet";
     const poet = try composeSystemPrompt(gpa, io, paths, cfg, "LEAD", "TAIL");

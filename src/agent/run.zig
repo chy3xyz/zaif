@@ -6,6 +6,7 @@ const config = @import("../config.zig");
 const facet = @import("../facet.zig");
 const interrupt = @import("../interrupt.zig");
 const mcp = @import("../mcp.zig");
+const memory_mod = @import("../memory.zig");
 const meter = @import("../meter.zig");
 const prompt_text = @import("../prompt.zig");
 const registry = @import("../registry.zig");
@@ -248,6 +249,12 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: RunOpts) !u8 {
 
     var environ = try inheritEnviron(alloc, paths.dir, cfg.bash_env_allow);
     defer environ.deinit();
+    // Session-specific paths reach bash through the environment rather than
+    // the system prompt, so the cached prefix stays identical across sessions.
+    const env_memory_dir = try memory_mod.dirFor(alloc, paths.base, paths.dir, cfg);
+    defer alloc.free(env_memory_dir);
+    try environ.put("ZAIF_TRANSCRIPT", paths.transcript);
+    try environ.put("ZAIF_MEMORY_DIR", env_memory_dir);
 
     const profile = resolveProfile(cfg);
     const tools = if (profile == .off) "" else try detectTools(alloc, io, cfg.extra_tools);

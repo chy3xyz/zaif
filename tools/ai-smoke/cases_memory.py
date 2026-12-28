@@ -131,7 +131,8 @@ def case_facet(root):
     check("stderr names the facet file", "engineer.md" in proc.stderr and "facet" in proc.stderr, proc.stderr[-200:])
     check("a facet session reads the shared memory at the AI root",
           "SHARED-FACET fact" in sys1 and "SESSION-ONLY fact" not in sys1, sys1[-300:])
-    check("the prompt names the shared memory directory", "Directory: " + shared_mem in sys1)
+    check("the prompt refers to the memory directory via an env var, keeping the prefix stable",
+          "Directory: $ZAIF_MEMORY_DIR" in sys1 and shared_mem not in sys1)
     check("the shared memory directory is owner-only",
           os.stat(shared_mem).st_mode & 0o777 == 0o700, oct(os.stat(shared_mem).st_mode & 0o777))
 
@@ -596,7 +597,9 @@ def case_commands(root):
         sys_second = system_text(second[1]["body"])
         check("the prompt names the command that paid off",
               "Commands that have paid off before:" in sys_second
-              and "zaif-smoke-registry-tool (1 ok / 1)" in sys_second, sys_second[-400:])
+              and "zaif-smoke-registry-tool" in sys_second, sys_second[-400:])
+        check("the note omits volatile counts so it stays cacheable",
+              "1 ok / 1" not in sys_second, sys_second[-400:])
         check("the note is the same in every request of the run",
               system_text(second[0]["body"]) == sys_second)
     with open(reg) as f:
@@ -608,8 +611,8 @@ def case_commands(root):
     proc = env.run("Just answer this one.", work)
     check("the third run exits 0", proc.returncode == 0, proc.stderr[-300:])
     sys_third = system_text(requests_of(log)[-1]["body"])
-    check("the note now shows the failure in the totals",
-          "zaif-smoke-registry-tool (1 ok / 2)" in sys_third, sys_third[-300:])
+    check("the note stays stable after a failed run",
+          "zaif-smoke-registry-tool" in sys_third and "1 ok / 2" not in sys_third, sys_third[-300:])
 
     out = env.cli("commands", "--json")
     try:

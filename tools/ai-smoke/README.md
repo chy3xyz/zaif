@@ -30,7 +30,7 @@ Each case module's docstring lists its cases. `tools/scenarios/run.py` loads
 
 | case | what it guards |
 | --- | --- |
-| basic | tool call executes, bash output returns to the model, transcript roles, `result.md` + meter line, system prompt names the working directory |
+| basic | tool call executes, bash output returns to the model, transcript roles, `result.md` + meter line, system prompt free of session paths, session paths reach bash via env vars |
 | image | a provider rejecting an image is stripped, the turn is retried, the run still succeeds |
 | anthropic | `/v1/messages` wire shape: `x-api-key`, `anthropic-version`, top-level `system`, `tool_use` answered with `tool_result` |
 | tools | extra_tools from the config are advertised only when the command really exists on PATH |
