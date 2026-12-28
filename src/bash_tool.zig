@@ -3,6 +3,7 @@
 //! then return a size-trimmed result text.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const interrupt = @import("interrupt.zig");
 const sandbox = @import("sandbox.zig");
 const Io = std.Io;
@@ -48,6 +49,16 @@ fn truncateMiddle(alloc: std.mem.Allocator, text: []const u8, max_chars: usize, 
     try w.writer.print("\n...[{d} chars truncated; full output: {s}]...\n", .{ removed, full_path });
     try w.writer.writeAll(text[text.len - tail ..]);
     return try w.toOwnedSlice();
+}
+
+/// macOS BSD sed treats `\b` as a literal character rather than a GNU word
+/// boundary, so `sed -i 's/\bFOO\b/BAR/'` can exit 0 without changing a byte.
+/// Warn only on macOS and only when both `sed` and `\b` appear, keeping normal
+/// tool results untouched.
+fn needsBsdSedHint(command: []const u8, is_macos: bool) bool {
+    return is_macos and
+        std.mem.indexOf(u8, command, "sed") != null and
+        std.mem.indexOf(u8, command, "\\b") != null;
 }
 
 /// Strip the "$ command" header line written before the child ran.
@@ -240,6 +251,9 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Opts) !RunResult {
         try w.writer.writeAll(trimmed);
         try w.writer.writeAll("\n");
     }
+    if (needsBsdSedHint(opts.command, builtin.os.tag == .macos)) {
+        try w.writer.writeAll("[hint] BSD sed does not treat \\b as a word boundary and may exit 0 without changing files; use Python or plain text replacement.\n");
+    }
     if (killed_by_timeout) {
         try w.writer.print("[killed after {d}s timeout]", .{opts.timeout_s});
     } else if (term == .signal) {
@@ -261,6 +275,13 @@ fn writeTestFile(io: Io, path: []const u8, chunk: []const u8, times: usize) !voi
     defer f.close(io);
     var i: usize = 0;
     while (i < times) : (i += 1) try f.writeStreamingAll(io, chunk);
+}
+
+test "BSD sed hint triggers only on macOS sed commands containing \\b" {
+    try std.testing.expect(needsBsdSedHint("sed -i 's/\\bFOO\\b/BAR/g' a.py", true));
+    try std.testing.expect(!needsBsdSedHint("sed -i 's/\\bFOO\\b/BAR/g' a.py", false));
+    try std.testing.expect(!needsBsdSedHint("sed -i 's/FOO/BAR/g' a.py", true));
+    try std.testing.expect(!needsBsdSedHint("python3 -c 'import re; re.sub(r\"\\bFOO\", \"\", s)'", true));
 }
 
 test "the command header is dropped from the reported output" {
