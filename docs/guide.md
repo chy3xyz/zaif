@@ -237,6 +237,12 @@ unsaved trailing turns. Older sessions (no transcript version, meta
 "Migrating session files" below). The full contract is
 [session-format.md](session-format.md).
 
+Session-specific paths are not interpolated into the system prompt: bash
+receives `ZAIF_TRANSCRIPT` (the transcript path) and `ZAIF_MEMORY_DIR` (the
+memory directory), and the system prompt refers to them by name. Keeping the
+prompt free of per-session paths lets providers reuse one cached prefix across
+sessions.
+
 New sessions inherit the shared config at `<cache>/zaif/ai/config.json` when it
 exists, so a provider, model or key variable set once there applies to every
 later session; a session `config.json` overrides it field by field.

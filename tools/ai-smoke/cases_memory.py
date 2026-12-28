@@ -131,7 +131,8 @@ def case_facet(root):
     check("stderr names the facet file", "engineer.md" in proc.stderr and "facet" in proc.stderr, proc.stderr[-200:])
     check("a facet session reads the shared memory at the AI root",
           "SHARED-FACET fact" in sys1 and "SESSION-ONLY fact" not in sys1, sys1[-300:])
-    check("the prompt names the shared memory directory", "Directory: " + shared_mem in sys1)
+    check("the prompt refers to the memory directory via an env var, keeping the prefix stable",
+          "Directory: $ZAIF_MEMORY_DIR" in sys1 and shared_mem not in sys1)
     check("the shared memory directory is owner-only",
           os.stat(shared_mem).st_mode & 0o777 == 0o700, oct(os.stat(shared_mem).st_mode & 0o777))
 

@@ -112,14 +112,14 @@ pub const block_lead = "The memory index below is kept across runs of this sessi
 
 /// The system-prompt block for the memory index: an empty hint when there is
 /// no memory yet, otherwise the index and the names of the note files.
-pub fn renderBlock(alloc: std.mem.Allocator, dir: []const u8, note: ?Note, notes: []const []const u8) ![]const u8 {
+pub fn renderBlock(alloc: std.mem.Allocator, _: []const u8, note: ?Note, notes: []const []const u8) ![]const u8 {
     var aw: std.Io.Writer.Allocating = .init(alloc);
     errdefer aw.deinit();
     const w = &aw.writer;
     try w.writeAll("\n\n## Memory index\n\n");
     try w.writeAll(block_lead);
     try w.writeAll("\n\n`zaif recall <words>` searches your memory, notes, transcript and life log; add --session NAME to search a session other than default.\n");
-    try w.print("\nDirectory: {s}\n", .{dir});
+    try w.writeAll("\nDirectory: $ZAIF_MEMORY_DIR\n");
     if (notes.len > 0) {
         try w.writeAll("Notes:");
         for (notes[0..@min(notes.len, max_listed_notes)]) |n| try w.print(" {s}", .{n});
@@ -131,7 +131,7 @@ pub fn renderBlock(alloc: std.mem.Allocator, dir: []const u8, note: ?Note, notes
         try w.writeAll(n.text);
         if (!std.mem.endsWith(u8, n.text, "\n")) try w.writeAll("\n");
     } else {
-        try w.print("\nNo memory yet. Write an index to {s}/{s} when something is worth keeping.\n", .{ dir, index_name });
+        try w.print("\nNo memory yet. Write an index to $ZAIF_MEMORY_DIR/{s} when something is worth keeping.\n", .{index_name});
     }
     return aw.toOwnedSlice();
 }

@@ -86,15 +86,21 @@ def case_basic(root):
     work = os.path.join(root, "work-basic")
     os.makedirs(work, exist_ok=True)
     marker = os.path.join(work, "marker.txt")
+    env_file = os.path.join(work, "env.txt")
     _, port, log = start_server(root, "basic", [
         {"kind": "tool", "calls": [{"name": "bash", "args": {
-            "command": "printf hello > marker.txt && echo tool-ran", "description": "write marker"}}]},
+            "command": "printf hello > marker.txt && printf '%s|%s' \"$ZAIF_TRANSCRIPT\" \"$ZAIF_MEMORY_DIR\" > env.txt && echo tool-ran",
+            "description": "write marker"}}]},
         {"kind": "text", "text": "all done"},
     ])
     env.shared_config(port)
     proc = env.run("Run the bash step, then report.", work)
     check("exit 0", proc.returncode == 0, proc.stderr[-300:])
     check("bash tool really ran", os.path.exists(marker) and open(marker).read() == "hello")
+    check("session paths reach bash as env vars",
+          os.path.exists(env_file) and "transcript.json" in open(env_file).read()
+          and "/memory" in open(env_file).read(),
+          open(env_file).read() if os.path.exists(env_file) else "missing")
     check("result.md carries the answer and meter",
           "all done" in env.result() and METER.search(env.result()) is not None)
     items = env.transcript()
@@ -107,8 +113,9 @@ def case_basic(root):
     reqs = requests_of(log)
     check("two provider calls (tool turn then answer)", len(reqs) == 2, len(reqs))
     system = reqs[0]["body"]["messages"][0]
-    check("system prompt names the working directory",
-          system["role"] == "system" and work in system["content"])
+    check("system prompt stays free of session paths so its prefix is cacheable",
+          system["role"] == "system" and work not in system["content"]
+          and "working directory" in system["content"])
     tool_reply = json.dumps(reqs[1]["body"])
     check("tool output is fed back to the model", "tool-ran" in tool_reply)
     check("usage is metered", env.meta()["input_tokens"] > 0 and env.meta()["cost_usd"] > 0,
