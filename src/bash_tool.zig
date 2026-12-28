@@ -245,7 +245,7 @@ pub fn run(alloc: std.mem.Allocator, io: Io, opts: Opts) !RunResult {
     } else if (term == .signal) {
         try w.writer.print("[signalled: {s}]", .{@tagName(term.signal)});
     } else if (term == .exited) {
-        try w.writer.print("[exit {d}, {d:.1}s]", .{ term.exited, dur_s });
+        try w.writer.print("[exit {d}]", .{term.exited});
     } else {
         try w.writer.print("[stopped: {s}, {d:.1}s]", .{ @tagName(term), dur_s });
     }

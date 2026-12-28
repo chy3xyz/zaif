@@ -216,8 +216,9 @@ pub fn shouldCompact(cfg: Config, context_tokens: i64, window: usize) bool {
 }
 
 /// The part of a tool result that says something: everything but the trailing
-/// "[exit N, 0.1s]" line, whose duration wobbles between runs and would make
-/// two identical outputs look different to the repeat guard.
+/// "[exit N]" line (older transcripts used "[exit N, 0.1s]"), whose duration
+/// wobbles between runs and would make two identical outputs look different to
+/// the repeat guard.
 pub fn stableOutput(text: []const u8) []const u8 {
     if (std.mem.startsWith(u8, text, "[exit ")) return "";
     if (std.mem.lastIndexOf(u8, text, "\n[exit ")) |i| return text[0..i];
@@ -366,6 +367,7 @@ test "a transcript short enough to fit is left alone" {
 test "the exit line is not part of a tool result's identity" {
     try std.testing.expectEqualStrings("same", stableOutput("same\n[exit 0, 0.1s]"));
     try std.testing.expectEqualStrings("", stableOutput("[exit 1, 0.0s]"));
+    try std.testing.expectEqualStrings("same", stableOutput("same\n[exit 0]"));
     // The marker is written last, so whatever follows it is not result text.
     try std.testing.expectEqualStrings("a", stableOutput("a\n[exit 0, 0.0s]\nb"));
 }
