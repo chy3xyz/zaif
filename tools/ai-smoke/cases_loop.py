@@ -98,12 +98,12 @@ def case_basic(root):
     check("result.md carries the answer and meter",
           "all done" in env.result() and METER.search(env.result()) is not None)
     items = env.transcript()
-    roles = [i.get("role") for i in items
-             if "[harness] turn " not in json.dumps(i.get("content"))]
+    roles = [i.get("role") for i in items]
     check("transcript keeps user/assistant/tool turns",
           roles == ["user", "assistant", "tool", "assistant"], roles)
-    meters = [i for i in items if "[harness] turn " in json.dumps(i.get("content"))]
-    check("one meter line per turn", len(meters) == 2, len(meters))
+    meters = METER.findall(proc.stderr)
+    check("one meter line per turn on stderr, none in transcript",
+          len(meters) == 2 and "[harness] turn " not in json.dumps(items), (len(meters), roles))
     reqs = requests_of(log)
     check("two provider calls (tool turn then answer)", len(reqs) == 2, len(reqs))
     system = reqs[0]["body"]["messages"][0]
